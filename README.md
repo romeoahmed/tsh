@@ -72,8 +72,8 @@ Each source file starts with a comment explaining its part:
 
 ## Building
 
-Requires CMake 4.4, Ninja, a C23 compiler such as GCC 15 or Clang 21,
-clang-tidy and clang-format.
+Requires CMake 4.4, Ninja, a C23 compiler such as GCC 15 or Clang 21, and
+clang-tidy and clang-format 22 or later.
 
 ```
 cmake --workflow --preset dev
@@ -81,8 +81,8 @@ cmake --workflow --preset dev
 
 This configures, builds with strict warnings, clang-tidy and (in Debug)
 AddressSanitizer and UndefinedBehaviorSanitizer, then runs the tests.
-CI runs the same command on GitHub's `ubuntu-26.04` image, with its default
-GCC and preinstalled tools.
+CI runs the `ci` preset on GitHub's `ubuntu-26.04` image: `dev` with the
+image's default GCC and its versioned LLVM 22 tools.
 
 The committed `dev` preset uses the tools found on `PATH`.  To use other
 ones, such as Homebrew LLVM on macOS, add an uncommitted

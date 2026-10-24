@@ -35,8 +35,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "tsh.h"
-
 static constexpr int timeout_ms = 10'000;
 static constexpr int retry_ms = 200;
 
@@ -83,7 +81,10 @@ static const struct step ttin[] = {
     {},
 };
 
-/* kill by signal name and by default, bg, and the reports in jobs. */
+/*
+ * kill by name and by default, bg, and the reports in jobs.  A stopped
+ * job that is killed by default is continued so that it terminates.
+ */
 static const struct step bgkill[] = {
     {.expect = "tsh> "},
     {.send = "sleep 100 &\n", .expect = "[1] "},
@@ -94,6 +95,8 @@ static const struct step bgkill[] = {
     {.send = "kill -INT %1\n"},
     {.send = "jobs\n", .expect = "Interrupt", .retry = true},
     {.send = "sleep 100 &\n", .expect = "[1] "},
+    {.send = "kill -STOP %1\n"},
+    {.send = "jobs\n", .expect = "Stopped (signal)", .retry = true},
     {.send = "kill %1\n"},
     {.send = "jobs\n", .expect = "Terminated", .retry = true},
     {},
@@ -112,7 +115,7 @@ static const struct scenario {
     const struct step *steps;
 } scenarios[] = {
     {"interrupt", interrupt}, {"suspend", suspend},   {"ttin", ttin},
-    {"bgkill", bgkill},       {"notfound", notfound},
+    {"bgkill", bgkill},       {"notfound", notfound}, {},
 };
 
 static int master = -1;
@@ -121,7 +124,7 @@ static size_t outlen;
 static size_t mark;
 
 static long now_ms(void) {
-    struct timespec ts;
+    struct timespec ts = {};
 
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (ts.tv_sec * 1000) + (ts.tv_nsec / 1'000'000);
@@ -215,8 +218,8 @@ static bool expect(const struct step *s) {
 /* Wait for tsh to exit, draining its output; return its wait status. */
 static int reap(pid_t pid) {
     long deadline = now_ms() + timeout_ms;
-    int status;
-    pid_t r;
+    int status = 0;
+    pid_t r = 0;
 
     while ((r = waitpid(pid, &status, WNOHANG)) == 0) {
         if (now_ms() > deadline) {
@@ -288,9 +291,9 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "usage: pty tsh helper-dir scenario\n");
         return 2;
     }
-    for (size_t i = 0; i < countof(scenarios); i++) {
-        if (strcmp(argv[3], scenarios[i].name) == 0) {
-            return run(&scenarios[i], argv[1], argv[2]) ? 0 : 1;
+    for (auto sc = scenarios; sc->name != nullptr; sc++) {
+        if (strcmp(argv[3], sc->name) == 0) {
+            return !run(sc, argv[1], argv[2]);
         }
     }
     errx(2, "%s: no such scenario", argv[3]);

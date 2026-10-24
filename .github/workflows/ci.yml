@@ -2,9 +2,12 @@ name: ci
 
 on: [push, pull_request]
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@v5
-      - run: cmake --workflow --preset dev
+      - uses: actions/checkout@v7
+      - run: cmake --workflow --preset ci

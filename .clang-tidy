@@ -8,6 +8,7 @@
 #     wants Annex K functions such as fprintf_s.
 #   portability-avoid-pragma-once: GCC and Clang support it.
 #   readability-identifier-length, readability-magic-numbers: C idiom.
+#   readability-named-parameter: C23 leaves unused parameters unnamed.
 Checks: >-
   -*,
   android-cloexec-*,
@@ -25,9 +26,9 @@ Checks: >-
   -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling,
   -portability-avoid-pragma-once,
   -readability-identifier-length,
-  -readability-magic-numbers
+  -readability-magic-numbers,
+  -readability-named-parameter
 WarningsAsErrors: '*'
-HeaderFilterRegex: '.*'
 CheckOptions:
   bugprone-signal-handler.AsyncSafeFunctionSet: POSIX
   # Missing includes are not checked: on macOS they point at private

@@ -6,14 +6,20 @@
 #pragma once
 
 #include <err.h>
-#include <stdlib.h>
+#include <stddef.h>
 #include <termios.h>
 
-/* As in C2y <stdcountof.h>. */
+/* C2y countof, which refuses pointers, where the compiler has it. */
+#if __has_include(<stdcountof.h>)
+#include <stdcountof.h>
+#else
 #define countof(a) (sizeof(a) / sizeof((a)[0]))
+#endif
+
+static constexpr int max_jobs = 64;
 
 /* Running out of memory is fatal; wrap allocations in must(). */
-static inline void *must(void *p) {
+[[gnu::returns_nonnull]] static inline void *must(void *p) {
     if (p == nullptr) {
         err(1, nullptr);
     }
@@ -27,13 +33,13 @@ enum job_state : unsigned char {
 };
 
 struct job {
-    char *cmd; /* command line; nullptr if the slot is free */
-    pid_t pid; /* also the process group id */
-    enum job_state state;
-    bool notify;           /* state changed, not reported yet */
+    char *cmd;             /* command line; nullptr if the slot is free */
+    size_t seq;            /* the highest is the current job */
+    pid_t pid;             /* also the process group id */
     int status;            /* last status from waitpid() */
-    unsigned long seq;     /* the highest is the current job */
     struct termios tmodes; /* terminal modes to continue with */
+    enum job_state state;
+    bool notify; /* state changed, not reported yet */
 };
 
 struct cmd {
@@ -43,31 +49,32 @@ struct cmd {
 };
 
 /* builtin.c */
-[[nodiscard]] bool builtin(int argc, char **argv);
+[[nodiscard]] bool builtin(int argc, char *const argv[]);
 
 /* exec.c */
-[[nodiscard]] char *lookup(const char *name);
-[[noreturn]] void execute(const char *file, char **argv);
+[[nodiscard]] char *lookup(const char name[static 1]);
+[[noreturn]] void execute(const char file[static 1], char *const argv[]);
 
 /* job.c */
 extern bool interactive;
 void job_init(void);
-void job_start(const char *file, const struct cmd *c);
+void job_start(const char file[static 1], const struct cmd *c);
 void job_fg(struct job *j);
 void job_bg(struct job *j);
+[[nodiscard]] bool job_kill(struct job *j, int sig);
 void job_notify(bool all);
 void job_hangup(void);
-[[nodiscard]] struct job *job_alloc(char **argv);
+[[nodiscard]] struct job *job_alloc(char *const argv[]);
 void job_free(struct job *j);
-[[nodiscard]] struct job *job_find(const char *spec);
+[[nodiscard]] struct job *job_find(const char spec[static 1]);
 [[nodiscard]] struct job *job_current(void);
 [[nodiscard]] int job_id(const struct job *j);
 [[nodiscard]] int job_status(void);
 
 /* parse.c */
-[[nodiscard]] struct cmd parse_line(char *line);
-[[nodiscard]] bool parse_number(const char *s, int *n);
+[[nodiscard]] struct cmd parse_line(char line[static 1]);
+[[nodiscard]] bool parse_number(const char s[static 1], int *n);
 
 /* sig.c */
-[[nodiscard]] int sig_number(const char *name);
+[[nodiscard]] int sig_number(const char name[static 1]);
 [[nodiscard]] const char *sig_text(int sig);

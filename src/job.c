@@ -54,19 +54,18 @@
 
 static_assert(sizeof(pid_t) <= sizeof(int)); /* pids are parsed as int */
 
-static constexpr int max_jobs = 64;
 static constexpr int shell_sigs[] = {
     SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
 };
 
 bool interactive;
 static struct job jobs[max_jobs];
-static unsigned long seq;
+static size_t seq;
 static int last_status;
 static struct termios shell_tmodes;
 
 /* Being caught is all it takes to interrupt a read. */
-static void onintr([[maybe_unused]] int sig) {}
+static void onintr(int) {}
 
 void job_init(void) {
     interactive = isatty(STDIN_FILENO) == 1;
@@ -107,7 +106,7 @@ void job_init(void) {
 /* In the child: default actions for the shell's signals, then unblock. */
 static void sig_default(void) {
     struct sigaction sa = {.sa_handler = SIG_DFL};
-    sigset_t none;
+    sigset_t none = {};
 
     sigemptyset(&sa.sa_mask);
     for (size_t i = 0; i < countof(shell_sigs); i++) {
@@ -125,7 +124,7 @@ int job_status(void) { return last_status; }
  * Take a free slot for a job running argv.  The slot belongs to the job
  * from now on, even before it has a process.
  */
-struct job *job_alloc(char **argv) {
+struct job *job_alloc(char *const argv[]) {
     auto j = jobs;
     while (j < jobs + max_jobs && j->cmd != nullptr) {
         j++;
@@ -136,12 +135,12 @@ struct job *job_alloc(char **argv) {
     }
 
     size_t len = 1;
-    for (char **a = argv; *a != nullptr; a++) {
+    for (auto a = argv; *a != nullptr; a++) {
         len += strlen(*a) + 1;
     }
     char *cmd = must(malloc(len));
     char *p = cmd;
-    for (char **a = argv; *a != nullptr; a++) {
+    for (auto a = argv; *a != nullptr; a++) {
         if (a != argv) {
             *p++ = ' ';
         }
@@ -173,8 +172,8 @@ static struct job *job_bypid(pid_t pid) {
 }
 
 /* Find a job by "%n", its job number, or by its process id. */
-struct job *job_find(const char *spec) {
-    int n;
+struct job *job_find(const char spec[static 1]) {
+    int n = 0;
 
     if (spec[0] == '%') {
         if (!parse_number(spec + 1, &n) || n < 1 || n > max_jobs) {
@@ -204,11 +203,13 @@ struct job *job_current(void) {
     return cur;
 }
 
-/* How the job is doing, in words; the next call may reuse the buffer. */
-static const char *describe(const struct job *j) {
-    static char buf[32];
+static constexpr size_t describe_len = sizeof("Signal 2147483647");
+
+/* How the job is doing, in words, using buf for the words that vary. */
+static const char *describe(const struct job *j,
+                            char buf[static describe_len]) {
     int status = j->status;
-    int sig;
+    int sig = 0;
 
     switch (j->state) {
     case JOB_RUNNING:
@@ -224,7 +225,7 @@ static const char *describe(const struct job *j) {
         if (WEXITSTATUS(status) == 0) {
             return "Done";
         }
-        snprintf(buf, sizeof(buf), "Exit %d", WEXITSTATUS(status));
+        snprintf(buf, describe_len, "Exit %d", WEXITSTATUS(status));
         return buf;
     default:
         unreachable();
@@ -232,15 +233,19 @@ static const char *describe(const struct job *j) {
 
     const char *text = sig_text(sig);
     if (text == nullptr) {
-        snprintf(buf, sizeof(buf), "Signal %d", sig);
+        snprintf(buf, describe_len, "Signal %d", sig);
         text = buf;
     }
     return text;
 }
 
-static void print(const struct job *j, bool current) {
-    printf("[%d]%c %-24s%s%s\n", job_id(j), current ? '+' : ' ', describe(j),
-           j->cmd, j->state == JOB_RUNNING ? " &" : "");
+/* The current job is marked with '+'. */
+static char mark(const struct job *j) { return j == job_current() ? '+' : ' '; }
+
+static void print(const struct job *j) {
+    printf("[%d]%c %-24s%s%s\n", job_id(j), mark(j),
+           describe(j, (char[describe_len]){}), j->cmd,
+           j->state == JOB_RUNNING ? " &" : "");
 }
 
 static void record(pid_t pid, int status) {
@@ -268,18 +273,17 @@ static void record(pid_t pid, int status) {
  * changed, or all jobs, and forget those that are done.
  */
 void job_notify(bool all) {
-    int status;
+    int status = 0;
     for (pid_t pid;
          (pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0;) {
         record(pid, status);
     }
 
-    struct job *cur = job_current();
     for (auto j = jobs; j < jobs + max_jobs; j++) {
         if (j->cmd == nullptr || !(all || j->notify)) {
             continue;
         }
-        print(j, j == cur);
+        print(j);
         j->notify = false;
         if (j->state == JOB_DONE) {
             job_free(j);
@@ -319,7 +323,7 @@ static void take_terminal(struct job *j) {
 
 static void wait_for(const struct job *j) {
     while (j->state == JOB_RUNNING) {
-        int status;
+        int status = 0;
         pid_t pid = waitpid(-1, &status, WUNTRACED);
         if (pid != -1) {
             record(pid, status);
@@ -339,12 +343,17 @@ static void settle(struct job *j) {
     if (j->state == JOB_STOPPED) {
         last_status = 128 + WSTOPSIG(j->status);
         putchar('\n');
-        print(j, j == job_current());
+        print(j);
         return;
     }
     if (WIFSIGNALED(j->status)) {
-        last_status = 128 + WTERMSIG(j->status);
-        puts(WTERMSIG(j->status) == SIGINT ? "" : describe(j));
+        int sig = WTERMSIG(j->status);
+        last_status = 128 + sig;
+        if (sig == SIGINT) {
+            putchar('\n');
+        } else {
+            puts(describe(j, (char[describe_len]){}));
+        }
     } else {
         last_status = WEXITSTATUS(j->status);
     }
@@ -364,20 +373,33 @@ void job_fg(struct job *j) {
 /* Continue a stopped job in the background. */
 void job_bg(struct job *j) {
     if (resume(j)) {
-        printf("[%d]%c %s &\n", job_id(j), j == job_current() ? '+' : ' ',
-               j->cmd);
+        printf("[%d]%c %s &\n", job_id(j), mark(j), j->cmd);
     }
 }
 
+/*
+ * Send sig to job j.  As other shells do, a stopped job that is told to
+ * terminate or hang up is continued too, so that it can.
+ */
+bool job_kill(struct job *j, int sig) {
+    if (kill(-j->pid, sig) == -1) {
+        return false;
+    }
+    if (j->state == JOB_STOPPED && (sig == SIGTERM || sig == SIGHUP)) {
+        kill(-j->pid, SIGCONT);
+    }
+    return true;
+}
+
 /* Run file as a new job, in the foreground unless c asks otherwise. */
-void job_start(const char *file, const struct cmd *c) {
+void job_start(const char file[static 1], const struct cmd *c) {
     struct job *j = job_alloc(c->argv);
     if (j == nullptr) {
         return;
     }
 
-    sigset_t all;
-    sigset_t saved;
+    sigset_t all = {};
+    sigset_t saved = {};
     sigfillset(&all);
     sigprocmask(SIG_BLOCK, &all, &saved);
     pid_t pid = fork();
@@ -406,15 +428,11 @@ void job_start(const char *file, const struct cmd *c) {
     }
 }
 
-/*
- * On exit, hang up on the jobs that are left, as a terminal would, and
- * continue the stopped ones so that they see it.
- */
+/* On exit, hang up on the jobs that are left, as a terminal would. */
 void job_hangup(void) {
     for (auto j = jobs; j < jobs + max_jobs; j++) {
-        if (j->cmd != nullptr && j->state != JOB_DONE) {
-            kill(-j->pid, SIGHUP);
-            kill(-j->pid, SIGCONT);
+        if (j->cmd != nullptr && j->state != JOB_DONE && !job_kill(j, SIGHUP)) {
+            warn("%%%d", job_id(j));
         }
     }
 }

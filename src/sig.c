@@ -39,8 +39,8 @@ static const struct {
  * Return the signal called name, which is a number or a name with or
  * without "SIG", or -1 if there is no such signal.
  */
-int sig_number(const char *name) {
-    int n;
+int sig_number(const char name[static 1]) {
+    int n = 0;
 
     if (parse_number(name, &n)) {
         return n;

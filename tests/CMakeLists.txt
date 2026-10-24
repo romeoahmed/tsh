@@ -6,7 +6,6 @@ endforeach()
 
 add_executable(trapsig trapsig.c)
 add_executable(pty pty.c)
-target_link_libraries(pty PRIVATE tshcore)
 foreach(scenario IN ITEMS interrupt suspend ttin bgkill notfound)
     add_test(NAME pty.${scenario}
         COMMAND pty $<TARGET_FILE:tsh> $<TARGET_FILE_DIR:trapsig> ${scenario})

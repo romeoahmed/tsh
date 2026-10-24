@@ -21,10 +21,21 @@
       },
       "warnings": { "author": true, "deprecated": true, "uninitialized": true },
       "errors": { "author": true, "deprecated": true }
+    },
+    {
+      "name": "ci",
+      "inherits": "dev",
+      "displayName": "CI",
+      "description": "dev with the LLVM 22 tools of GitHub's ubuntu-26.04 image.",
+      "cacheVariables": {
+        "CMAKE_C_CLANG_TIDY": "clang-tidy-22",
+        "CLANG_FORMAT": "clang-format-22"
+      }
     }
   ],
   "buildPresets": [
-    { "name": "dev", "configurePreset": "dev", "configuration": "Debug" }
+    { "name": "dev", "configurePreset": "dev", "configuration": "Debug" },
+    { "name": "ci", "inherits": "dev", "configurePreset": "ci" }
   ],
   "testPresets": [
     {
@@ -33,7 +44,8 @@
       "configuration": "Debug",
       "output": { "outputOnFailure": true },
       "execution": { "noTestsAction": "error", "timeout": 60 }
-    }
+    },
+    { "name": "ci", "inherits": "dev", "configurePreset": "ci" }
   ],
   "workflowPresets": [
     {
@@ -42,6 +54,14 @@
         { "type": "configure", "name": "dev" },
         { "type": "build", "name": "dev" },
         { "type": "test", "name": "dev" }
+      ]
+    },
+    {
+      "name": "ci",
+      "steps": [
+        { "type": "configure", "name": "ci" },
+        { "type": "build", "name": "ci" },
+        { "type": "test", "name": "ci" }
       ]
     }
   ]

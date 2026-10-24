@@ -23,13 +23,13 @@
 #include "tsh.h"
 
 static bool executable(const char *file) {
-    struct stat st;
+    struct stat st = {};
 
     if (stat(file, &st) == -1) {
         return false;
     }
     if (!S_ISREG(st.st_mode)) {
-        errno = EACCES;
+        errno = S_ISDIR(st.st_mode) ? EISDIR : EACCES;
         return false;
     }
     return access(file, X_OK) == 0;
@@ -51,7 +51,7 @@ static char *search_path(void) {
 }
 
 /* Return the file to run for name, or say why there is none. */
-char *lookup(const char *name) {
+char *lookup(const char name[static 1]) {
     if (strchr(name, '/') != nullptr) {
         if (executable(name)) {
             return must(strdup(name));
@@ -84,7 +84,7 @@ char *lookup(const char *name) {
  * Replace the child with the program.  If that fails, exit the way
  * shells do: 127 if the file is gone, 126 if it cannot be run.
  */
-void execute(const char *file, char **argv) {
+void execute(const char file[static 1], char *const argv[]) {
     execv(file, argv);
     int error = errno;
     warn("%s", argv[0]);

@@ -67,14 +67,14 @@ static void test_current(void) {
 }
 
 static void test_full(void) {
-    struct job *all[64];
+    struct job *all[max_jobs] = {};
 
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < max_jobs; i++) {
         all[i] = fake("x", i + 1);
         CHECK(all[i] != nullptr);
     }
     CHECK(fake("one too many", 99) == nullptr);
-    for (int i = 0; i < 64; i++) {
+    for (int i = 0; i < max_jobs; i++) {
         job_free(all[i]);
     }
 }
