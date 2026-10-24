@@ -11,7 +11,8 @@ foreach(scenario IN ITEMS interrupt suspend ttin bgkill notfound)
         COMMAND pty $<TARGET_FILE:tsh> $<TARGET_FILE_DIR:trapsig> ${scenario})
 endforeach()
 
-set(CLANG_FORMAT clang-format CACHE FILEPATH "clang-format for the format test")
+set(CACHE{CLANG_FORMAT} TYPE STRING HELP "clang-format command for the format test"
+    VALUE clang-format)
 file(GLOB_RECURSE sources CONFIGURE_DEPENDS
     ${PROJECT_SOURCE_DIR}/src/*.[ch]
     ${PROJECT_SOURCE_DIR}/tests/*.[ch])
