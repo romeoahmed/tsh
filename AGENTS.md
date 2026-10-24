@@ -28,12 +28,14 @@ them.
 
 - Write GNU C23: `nullptr`, `constexpr`, `auto`, attributes, `countof`,
   `must()` for allocations, `err(3)` for errors. No `(void)` casts on
-  ignored results.
-- Spell contracts in types: `const char s[static 1]` for strings that
-  must not be null, `char *const argv[]` for vectors that are only read,
-  an unnamed parameter for one that is unused. Initialize every local
-  where it is defined; pass scratch buffers as compound literals such as
-  `(char[n]){}` rather than keeping them static.
+  ignored results; where glibc marks a result `warn_unused_result`, as for
+  `read` and `write`, GCC rejects the cast anyway, so handle it.
+- Spell contracts in types: `buf[static n]` for a parameter that needs n
+  elements, `char *const argv[]` for vectors that are only read, an
+  unnamed parameter for one that is unused. Strings stay `const char *`:
+  an array bound cannot say "NUL-terminated", and GCC checks the bound.
+  Initialize every local where it is defined; pass scratch buffers as
+  compound literals such as `(char[n]){}` rather than keeping them static.
 - Comments and text in English. Explain a file's part and the reasons in
   its opening comment; comment functions only when the code cannot say it;
   keep comments out of function bodies.

@@ -16,7 +16,7 @@
 
 #include "tsh.h"
 
-struct cmd parse_line(char line[static 1]) {
+struct cmd parse_line(char *line) {
     static constexpr char blanks[] = " \t\n\v\f\r";
     size_t max = (strlen(line) / 2) + 2;
     struct cmd c = {.argv = must(calloc(max, sizeof(char *)))};
@@ -47,7 +47,7 @@ struct cmd parse_line(char line[static 1]) {
  * Parse a decimal number without sign or blanks, as used for job numbers,
  * process ids, signal numbers and exit statuses.
  */
-bool parse_number(const char s[static 1], int *n) {
+bool parse_number(const char *s, int *n) {
     int v = 0;
 
     if (*s == '\0') {

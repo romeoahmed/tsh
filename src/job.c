@@ -172,7 +172,7 @@ static struct job *job_bypid(pid_t pid) {
 }
 
 /* Find a job by "%n", its job number, or by its process id. */
-struct job *job_find(const char spec[static 1]) {
+struct job *job_find(const char *spec) {
     int n = 0;
 
     if (spec[0] == '%') {
@@ -392,7 +392,7 @@ bool job_kill(struct job *j, int sig) {
 }
 
 /* Run file as a new job, in the foreground unless c asks otherwise. */
-void job_start(const char file[static 1], const struct cmd *c) {
+void job_start(const char *file, const struct cmd *c) {
     struct job *j = job_alloc(c->argv);
     if (j == nullptr) {
         return;

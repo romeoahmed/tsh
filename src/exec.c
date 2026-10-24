@@ -51,7 +51,7 @@ static char *search_path(void) {
 }
 
 /* Return the file to run for name, or say why there is none. */
-char *lookup(const char name[static 1]) {
+char *lookup(const char *name) {
     if (strchr(name, '/') != nullptr) {
         if (executable(name)) {
             return must(strdup(name));
@@ -84,7 +84,7 @@ char *lookup(const char name[static 1]) {
  * Replace the child with the program.  If that fails, exit the way
  * shells do: 127 if the file is gone, 126 if it cannot be run.
  */
-void execute(const char file[static 1], char *const argv[]) {
+void execute(const char *file, char *const argv[]) {
     execv(file, argv);
     int error = errno;
     warn("%s", argv[0]);

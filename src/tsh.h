@@ -52,13 +52,13 @@ struct cmd {
 [[nodiscard]] bool builtin(int argc, char *const argv[]);
 
 /* exec.c */
-[[nodiscard]] char *lookup(const char name[static 1]);
-[[noreturn]] void execute(const char file[static 1], char *const argv[]);
+[[nodiscard]] char *lookup(const char *name);
+[[noreturn]] void execute(const char *file, char *const argv[]);
 
 /* job.c */
 extern bool interactive;
 void job_init(void);
-void job_start(const char file[static 1], const struct cmd *c);
+void job_start(const char *file, const struct cmd *c);
 void job_fg(struct job *j);
 void job_bg(struct job *j);
 [[nodiscard]] bool job_kill(struct job *j, int sig);
@@ -66,15 +66,15 @@ void job_notify(bool all);
 void job_hangup(void);
 [[nodiscard]] struct job *job_alloc(char *const argv[]);
 void job_free(struct job *j);
-[[nodiscard]] struct job *job_find(const char spec[static 1]);
+[[nodiscard]] struct job *job_find(const char *spec);
 [[nodiscard]] struct job *job_current(void);
 [[nodiscard]] int job_id(const struct job *j);
 [[nodiscard]] int job_status(void);
 
 /* parse.c */
-[[nodiscard]] struct cmd parse_line(char line[static 1]);
-[[nodiscard]] bool parse_number(const char s[static 1], int *n);
+[[nodiscard]] struct cmd parse_line(char *line);
+[[nodiscard]] bool parse_number(const char *s, int *n);
 
 /* sig.c */
-[[nodiscard]] int sig_number(const char name[static 1]);
+[[nodiscard]] int sig_number(const char *name);
 [[nodiscard]] const char *sig_text(int sig);

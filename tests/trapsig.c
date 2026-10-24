@@ -10,9 +10,10 @@
  * handler returns.  The SIGCONT handler installs the SIGTSTP handler
  * again.
  *
- * A read is retried after EINTR.  Caught signals interrupt it, and on
- * macOS a terminal read that was stopped and continued fails with EINTR
- * too, which is why cat(1) cannot be resumed there.
+ * Reads and writes are retried after EINTR, and writes until all is
+ * written.  Caught signals interrupt them, and on macOS a terminal read
+ * that was stopped and continued fails with EINTR too, which is why
+ * cat(1) cannot be resumed there.
  *
  * Handlers only use async-signal-safe functions.
  */
@@ -22,7 +23,21 @@
 #include <string.h>
 #include <unistd.h>
 
-static void say(const char *s) { write(STDOUT_FILENO, s, strlen(s)); }
+static void put(const char *s, size_t len) {
+    while (len > 0) {
+        ssize_t n = write(STDOUT_FILENO, s, len);
+        if (n == -1 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return;
+        }
+        s += n;
+        len -= (size_t)n;
+    }
+}
+
+static void say(const char *s) { put(s, strlen(s)); }
 
 static void trap(int sig, void (*fn)(int)) {
     struct sigaction sa = {.sa_handler = fn};
@@ -54,7 +69,7 @@ static void handler(int sig) {
 }
 
 int main(void) {
-    char buf[256];
+    char buf[256] = {};
 
     trap(SIGINT, handler);
     trap(SIGTSTP, handler);
@@ -69,6 +84,6 @@ int main(void) {
             return 0;
         }
         say("got ");
-        write(STDOUT_FILENO, buf, (size_t)n);
+        put(buf, (size_t)n);
     }
 }

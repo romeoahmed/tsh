@@ -103,7 +103,7 @@ static void b_bg(int argc, char *const argv[]) {
 }
 
 /* Send sig to the whole job for %n, or to the process with that id. */
-static void kill_one(const char arg[static 1], int sig) {
+static void kill_one(const char *arg, int sig) {
     int pid = 0;
 
     if (arg[0] == '%') {
