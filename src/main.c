@@ -1,28 +1,22 @@
 /*
  * tsh: a small shell with job control.
  *
- * The shell reads one command per line and splits it into words at
- * blanks.  The first word names a builtin or a program to run as a job.
- * A job is one process in a process group of its own.  With a trailing
- * "&" the job runs in the background; otherwise the shell waits until it
- * finishes or stops.
+ * Each line is one command: words separated by blanks, the first naming a
+ * builtin or a program.  A program runs as a job, one process in its own
+ * process group.  A trailing "&" runs it in the background; otherwise the
+ * shell waits until it ends or stops.
  *
- * Job control follows the terminal model used by real shells.  The
- * process group that owns the terminal is the foreground, and the
- * terminal driver sends ^C (SIGINT) and ^Z (SIGTSTP) straight to that
- * group.  The shell never forwards those keys.  Its part is to decide who
- * owns the terminal (job.c), and it sends signals itself only for fg, bg,
- * kill and on exit.
+ * The process group that owns the terminal is the foreground, and the
+ * terminal driver sends it ^C (SIGINT) and ^Z (SIGTSTP) directly.  The
+ * shell only decides who owns the terminal (job.c); it sends signals
+ * itself just for fg, bg, kill and exit.
  *
- * Everything happens synchronously in the loop below.  Job state changes
- * are collected with waitpid(2): blocking while a foreground job runs,
- * and polling before each prompt.  No signal handler touches shared
- * state; the only handler, for SIGINT, exists to interrupt reading a
- * line.
+ * Everything is synchronous.  Job state comes from waitpid(2), blocking
+ * for a foreground job and polling before each prompt.  The one signal
+ * handler, for SIGINT, only interrupts reading, so ^C abandons the line.
  *
- * When standard input is not a terminal, tsh runs commands and jobs the
- * same way but leaves out what needs a terminal: the prompt and handing
- * the terminal over.
+ * Without a terminal on standard input there is no prompt and no
+ * terminal handoff; jobs run the same way.
  */
 
 #include <err.h>
@@ -70,7 +64,6 @@ int main(int argc, char *argv[]) {
         } else if (feof(stdin)) {
             break;
         } else if (errno == EINTR) {
-            /* ^C at the prompt; the terminal has dropped the line. */
             clearerr(stdin);
             putchar('\n');
         } else {

@@ -79,8 +79,11 @@ clang-tidy and clang-format 22 or later.
 cmake --workflow --preset dev
 ```
 
-This configures, builds with strict warnings, clang-tidy and (in Debug)
-AddressSanitizer and UndefinedBehaviorSanitizer, then runs the tests.
+This configures, builds with clang-tidy, strict warnings and (in Debug)
+AddressSanitizer and UndefinedBehaviorSanitizer, then runs the tests in
+parallel.  Compiler, linker and CMake warnings are all errors.
+`CMakeLists.txt` holds only what the code needs, as target properties;
+the checks live in the presets.
 CI runs the `ci` preset on GitHub's `ubuntu-26.04` image: `dev` with the
 image's default GCC and its versioned LLVM 22 tools.
 
@@ -125,7 +128,8 @@ and run `cmake --workflow --preset local`.
   job table.
 - `pty.*`: end-to-end scenarios that run tsh on a pseudo-terminal and type
   into it, ^C and ^Z included, so they exercise real terminal job control.
-  `tests/trapsig.c` is a helper job that catches its own signals.
+  `tests/trapsig.c` is a helper job that catches its own signals; CTest
+  puts it on tsh's `PATH`.
 - `format`: the sources match `.clang-format`.
 
 clang-tidy runs on every compile, with whole check groups enabled and every

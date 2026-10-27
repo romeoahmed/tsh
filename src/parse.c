@@ -1,13 +1,13 @@
 /*
- * Parsing of command lines and numbers.
+ * Parsing command lines and numbers.
  *
- * A command line is a sequence of words separated by blanks.  There is
- * no quoting and no expansion.  A trailing "&", alone or stuck to the
- * last word, asks for the command to run in the background.
+ * A command line is words separated by blanks, with no quoting or
+ * expansion.  A trailing "&", alone or attached to the last word, runs
+ * the command in the background.
  *
- * Words are split in place, so the argument vector points into the line.
- * Every word but the last takes at least two bytes of the line, itself
- * and a blank, which bounds the vector and spares us from growing it.
+ * Words are split in place, so argv points into the line.  Each word but
+ * the last takes at least two bytes, itself and a blank, which bounds
+ * argv without growing it.
  */
 
 #include <stdckdint.h>
@@ -43,10 +43,7 @@ struct cmd parse_line(char *line) {
     return c;
 }
 
-/*
- * Parse a decimal number without sign or blanks, as used for job numbers,
- * process ids, signal numbers and exit statuses.
- */
+/* Parse an unsigned decimal: a job number, pid, signal or exit status. */
 bool parse_number(const char *s, int *n) {
     int v = 0;
 

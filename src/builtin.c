@@ -1,9 +1,6 @@
 /*
- * Builtin commands.
- *
- * These run inside the shell because they act on the shell itself: cd
- * changes its working directory, exit ends it, and the rest work on its
- * job table, which no other process can see.
+ * Builtin commands.  They run inside the shell because they act on it:
+ * its working directory, its exit, its job table.
  *
  *     cd [dir]                change directory, by default to $HOME
  *     exit [status]           hang up on remaining jobs and exit

@@ -7,6 +7,7 @@
 
 #include <err.h>
 #include <stddef.h>
+#include <sys/types.h>
 #include <termios.h>
 
 /* C2y countof, which refuses pointers, where the compiler has it. */

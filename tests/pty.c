@@ -1,26 +1,22 @@
 /*
  * End-to-end tests: drive tsh through a pseudo-terminal.
  *
- * Job control needs a terminal, so tsh runs as the session leader of a
- * new pty, as it would under a terminal emulator.  The test types into
- * the master side, ^C and ^Z included, and the terminal driver turns
- * those into signals for the foreground process group.  Each scenario
- * therefore exercises the real path: process groups, terminal handoff,
- * the job's own signal handling and the shell's reports.
+ * tsh runs as session leader on a new pty, as under a terminal emulator.
+ * The test types into the master side, ^C and ^Z included, and the
+ * terminal driver signals the foreground group.  So each scenario takes
+ * the real path: process groups, terminal handoff, job signal handling
+ * and the shell's reports.
  *
- * A scenario is a list of steps.  Each step sends some input and then
- * waits until the given text appears in the output.  Matching only moves
- * forward, so a step never matches output an earlier step already used.
- * The terminal echoes input, so expected text must not appear in what
- * the step sends.  Steps never sleep to wait for something to happen;
- * they wait for output that proves it happened.  Background changes are
- * reported only with the next prompt, so a step marked retry sends its
- * input again until the text shows up.
+ * A scenario is a list of steps.  Each sends input, then waits for text in
+ * the output past what earlier steps matched.  Input is echoed, so the
+ * text must not appear in it.  Steps never sleep; they wait for output.
+ * Background changes show only with the next prompt, so a retry step
+ * resends its input until the text appears.
  *
- * Every scenario ends with "exit 0" and requires tsh to exit with 0,
- * which also catches a sanitizer report in tsh.
+ * Each scenario ends with "exit 0" and needs tsh to exit with 0, which
+ * also catches sanitizer reports.  CTest puts helper jobs on PATH.
  *
- * usage: pty tsh helper-dir scenario
+ * usage: pty tsh scenario
  */
 
 #include <err.h>
@@ -53,10 +49,7 @@ static const struct step interrupt[] = {
     {},
 };
 
-/*
- * ^Z stops a foreground job, which catches it first; fg gives it the
- * terminal back.  ^C is caught too.
- */
+/* ^Z stops a job that catches it first; fg resumes it.  ^C is caught too. */
 static const struct step suspend[] = {
     {.expect = "tsh> "},
     {.send = "trapsig\n", .expect = "ready"},
@@ -82,8 +75,8 @@ static const struct step ttin[] = {
 };
 
 /*
- * kill by name and by default, bg, and the reports in jobs.  A stopped
- * job that is killed by default is continued so that it terminates.
+ * kill by name and by default, bg, and jobs reports.  A stopped job
+ * killed by default is continued so that it terminates.
  */
 static const struct step bgkill[] = {
     {.expect = "tsh> "},
@@ -141,7 +134,7 @@ static void type(const char *s) {
     }
 }
 
-/* Read what tsh prints within ms milliseconds; false once it is gone. */
+/* Read tsh's output for up to ms milliseconds; false once tsh is gone. */
 static bool fill(int ms) {
     struct pollfd pfd = {.fd = master, .events = POLLIN};
 
@@ -153,7 +146,7 @@ static bool fill(int ms) {
     }
     ssize_t n = read(master, out + outlen, sizeof(out) - 1 - outlen);
     if (n <= 0) {
-        return false; /* EIO once tsh has exited */
+        return false;
     }
     outlen += (size_t)n;
     out[outlen] = '\0';
@@ -181,8 +174,7 @@ static bool expect(const struct step *s) {
 }
 
 /* In the child: make the pty our controlling terminal and run tsh. */
-[[noreturn]] static void spawn_shell(const char *slave, const char *tsh,
-                                     const char *helpers) {
+[[noreturn]] static void spawn_shell(const char *slave, const char *tsh) {
     if (setsid() == -1) {
         err(1, "setsid");
     }
@@ -202,15 +194,6 @@ static bool expect(const struct step *s) {
         }
     }
     close(master);
-
-    const char *path = getenv("PATH");
-    char *newpath = nullptr;
-    if (asprintf(&newpath, "%s:%s", helpers, path ? path : "") == -1) {
-        err(1, nullptr);
-    }
-    if (setenv("PATH", newpath, 1) == -1) {
-        err(1, "setenv");
-    }
     execl(tsh, "tsh", nullptr);
     err(127, "%s", tsh);
 }
@@ -251,8 +234,7 @@ static bool play(const struct scenario *sc) {
     return true;
 }
 
-static bool run(const struct scenario *sc, const char *tsh,
-                const char *helpers) {
+static bool run(const struct scenario *sc, const char *tsh) {
     master = posix_openpt(O_RDWR | O_NOCTTY);
     if (master == -1 || grantpt(master) == -1 || unlockpt(master) == -1) {
         err(1, "posix_openpt");
@@ -266,7 +248,7 @@ static bool run(const struct scenario *sc, const char *tsh,
         err(1, "fork");
     }
     if (pid == 0) {
-        spawn_shell(slave, tsh, helpers);
+        spawn_shell(slave, tsh);
     }
 
     bool ok = play(sc);
@@ -287,14 +269,14 @@ static bool run(const struct scenario *sc, const char *tsh,
 }
 
 int main(int argc, char *argv[]) {
-    if (argc != 4) {
-        fprintf(stderr, "usage: pty tsh helper-dir scenario\n");
+    if (argc != 3) {
+        fprintf(stderr, "usage: pty tsh scenario\n");
         return 2;
     }
     for (auto sc = scenarios; sc->name != nullptr; sc++) {
-        if (strcmp(argv[3], sc->name) == 0) {
-            return !run(sc, argv[1], argv[2]);
+        if (strcmp(argv[2], sc->name) == 0) {
+            return !run(sc, argv[1]);
         }
     }
-    errx(2, "%s: no such scenario", argv[3]);
+    errx(2, "%s: no such scenario", argv[2]);
 }

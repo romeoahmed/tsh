@@ -1,11 +1,8 @@
 /*
- * Signal names and descriptions.
+ * Signal names and descriptions, for kill and for job reports.
  *
- * kill takes signals by name, and job reports say how a job stopped or
- * died.  The table is ours rather than strsignal(3) or sig2str(3):
- * strsignal wording differs between systems and sig2str is too new to be
- * everywhere, while a shell wants short messages that read the same on
- * every system.  It is indexed by signal number.
+ * The table is ours, indexed by signal number: strsignal(3) wording
+ * differs between systems, and sig2str(3) is too new to rely on.
  */
 
 #include <signal.h>
@@ -35,10 +32,7 @@ static const struct {
     [SIGTTOU] = {"TTOU", "Stopped (tty output)"},
 };
 
-/*
- * Return the signal called name, which is a number or a name with or
- * without "SIG", or -1 if there is no such signal.
- */
+/* Return the signal named by a number or a name, "SIG" optional, or -1. */
 int sig_number(const char *name) {
     int n = 0;
 

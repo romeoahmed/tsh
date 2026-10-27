@@ -1,21 +1,15 @@
 /*
- * trapsig: a job that handles its own signals and echoes its input.
+ * trapsig: a test job that catches its own signals and echoes its input.
  *
- * It prints "ready" once its handlers are in place, then echoes each
- * line it reads as "got <line>" until end of file.  It catches SIGINT,
- * SIGTSTP and SIGCONT and says so.  On SIGINT it exits normally.  On
- * SIGTSTP it stops itself the way full-screen programs do after cleaning
- * up: it restores the default action and raises the signal again.  The
- * signal is blocked while the handler runs, so the stop happens as the
- * handler returns.  The SIGCONT handler installs the SIGTSTP handler
- * again.
+ * It prints "ready", then "got <line>" for each line read, and reports
+ * each SIGINT, SIGTSTP and SIGCONT it catches.  SIGINT makes it exit.
+ * SIGTSTP stops it the way full-screen programs do: restore the default
+ * action and raise the signal, which takes effect as the handler returns.
+ * SIGCONT reinstalls the SIGTSTP handler.
  *
- * Reads and writes are retried after EINTR, and writes until all is
- * written.  Caught signals interrupt them, and on macOS a terminal read
- * that was stopped and continued fails with EINTR too, which is why
- * cat(1) cannot be resumed there.
- *
- * Handlers only use async-signal-safe functions.
+ * Reads and writes are retried on EINTR.  Caught signals cause it, and so
+ * does a stopped and continued terminal read on macOS, which is why cat(1)
+ * cannot be resumed there.
  */
 
 #include <errno.h>

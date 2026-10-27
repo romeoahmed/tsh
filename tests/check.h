@@ -1,8 +1,8 @@
 /*
  * Minimal assertions for the unit tests.
  *
- * A failed CHECK reports itself and the test goes on, so one run shows
- * every failure.  main() returns check_status() for CTest to read.
+ * A failed CHECK is reported and the test goes on, so one run shows
+ * every failure.  main() returns check_status().
  */
 
 #pragma once

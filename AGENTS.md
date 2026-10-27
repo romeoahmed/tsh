@@ -12,10 +12,10 @@ cmake --workflow --preset ci      # what CI runs on ubuntu-26.04
 ctest --preset dev -R pty         # one group of tests
 ```
 
-The build fails on any compiler or clang-tidy warning; clang-tidy and
-clang-format must be 22 or later. Debug builds use ASan and UBSan. Run
-clang-format on changed files before testing; the `format` test checks
-them.
+The build fails on any compiler, linker, clang-tidy or CMake warning;
+clang-tidy and clang-format must be 22 or later. Debug builds use ASan
+and UBSan. Run clang-format on changed files before testing; the
+`format` test checks them.
 
 ## Layout
 
@@ -39,6 +39,9 @@ them.
 - Comments and text in English. Explain a file's part and the reasons in
   its opening comment; comment functions only when the code cannot say it;
   keep comments out of function bodies.
+- In CMake, put what the code needs on targets (`target_*`, file sets,
+  test properties) and the checks in `CMakePresets.json`. The only
+  project-wide variables are the C standard ones; CMakeLists.txt says why.
 - Never run a system shell: no `system`, `popen`, `execvp` or `execlp`.
 - Signal handlers may only use async-signal-safe functions. Job state
   changes only through `waitpid` in job.c, never in a handler.

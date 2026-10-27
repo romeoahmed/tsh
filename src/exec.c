@@ -1,15 +1,13 @@
 /*
  * Finding and executing programs.
  *
- * The program is looked up in the shell before anything is forked, so a
- * missing command is reported once, by the shell, and never becomes a
- * job.  The search is ours and not execvp(3)'s because execvp runs a
- * file with /bin/sh when execve fails with ENOEXEC, and tsh must not run
- * a system shell.
+ * Programs are looked up before fork, so a missing command is reported by
+ * the shell and never becomes a job.  The search is ours because execvp(3)
+ * falls back to /bin/sh on ENOEXEC, and tsh must not run a system shell.
  *
- * Names containing a slash are used as they are.  Other names are looked
- * for in each directory of PATH, where an empty entry is the current
- * directory.  Without PATH the system default from confstr(3) is used.
+ * A name with a slash is used as is; others are searched for in PATH,
+ * where an empty entry is the current directory.  Without PATH, the
+ * default from confstr(3) is used.
  */
 
 #include <err.h>
@@ -63,7 +61,8 @@ char *lookup(const char *name) {
     char *path = search_path();
     char *rest = path;
     char *file = nullptr;
-    for (char *dir; (dir = strsep(&rest, ":")) != nullptr;) {
+    for (char *dir = strsep(&rest, ":"); dir != nullptr;
+         dir = strsep(&rest, ":")) {
         if (asprintf(&file, "%s/%s", *dir != '\0' ? dir : ".", name) == -1) {
             err(1, nullptr);
         }
@@ -80,10 +79,7 @@ char *lookup(const char *name) {
     return file;
 }
 
-/*
- * Replace the child with the program.  If that fails, exit the way
- * shells do: 127 if the file is gone, 126 if it cannot be run.
- */
+/* Replace the child with file, or exit as shells do: 127 or 126. */
 void execute(const char *file, char *const argv[]) {
     execv(file, argv);
     int error = errno;

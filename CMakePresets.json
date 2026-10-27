@@ -7,6 +7,7 @@
       "name": "dev",
       "displayName": "Development",
       "description": "Strict warnings, clang-tidy, and sanitizers in Debug.",
+      "$comment": "CMakeLists.txt holds what the code needs; the checks live here.",
       "generator": "Ninja Multi-Config",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
@@ -17,10 +18,11 @@
         "CMAKE_EXE_LINKER_FLAGS_DEBUG": "-fsanitize=address,undefined",
         "CMAKE_C_CLANG_TIDY": "clang-tidy",
         "CMAKE_COMPILE_WARNING_AS_ERROR": true,
+        "CMAKE_LINK_WARNING_AS_ERROR": true,
         "CMAKE_EXPORT_COMPILE_COMMANDS": true
       },
-      "warnings": { "author": true, "deprecated": true, "uninitialized": true },
-      "errors": { "author": true, "deprecated": true }
+      "warnings": { "author": true, "deprecated": true, "uninitialized": true, "unusedCli": true },
+      "errors": { "author": true, "deprecated": true, "uninitialized": true, "unusedCli": true }
     },
     {
       "name": "ci",
@@ -43,7 +45,7 @@
       "configurePreset": "dev",
       "configuration": "Debug",
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error", "timeout": 60 }
+      "execution": { "jobs": "", "noTestsAction": "error", "timeout": 60 }
     },
     { "name": "ci", "inherits": "dev", "configurePreset": "ci" }
   ],

@@ -6,9 +6,11 @@ endforeach()
 
 add_executable(trapsig trapsig.c)
 add_executable(pty pty.c)
+target_compile_definitions(pty PRIVATE _GNU_SOURCE)
 foreach(scenario IN ITEMS interrupt suspend ttin bgkill notfound)
-    add_test(NAME pty.${scenario}
-        COMMAND pty $<TARGET_FILE:tsh> $<TARGET_FILE_DIR:trapsig> ${scenario})
+    add_test(NAME pty.${scenario} COMMAND pty $<TARGET_FILE:tsh> ${scenario})
+    set_property(TEST pty.${scenario} PROPERTY ENVIRONMENT_MODIFICATION
+        PATH=path_list_prepend:$<TARGET_FILE_DIR:trapsig>)
 endforeach()
 
 set(CACHE{CLANG_FORMAT} TYPE STRING HELP "clang-format command for the format test"

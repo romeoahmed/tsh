@@ -1,42 +1,30 @@
 /*
  * Jobs: starting them, moving them between foreground and background,
- * and keeping track of what happened to them.
+ * and tracking their state.
  *
- * Each job is a single process that leads its own process group, so the
- * job's pid is also its process group id.  Signals for a job go to the
- * whole group, and the terminal is handed to the group.  That keeps
- * working when a job is someday more than one process.
+ * A job is one process leading its own process group, so its pid is also
+ * the group id.  Signals and the terminal go to the whole group.
  *
- * Whoever owns the terminal is in the foreground: the terminal driver
- * delivers ^C and ^Z to that process group, and a background group that
- * reads from the terminal is stopped with SIGTTIN.  To run a job in the
- * foreground the shell gives it the terminal with tcsetpgrp(3) and takes
- * the terminal back when the job stops or ends.  A stopped job's
- * terminal modes are saved and restored when it is continued in the
- * foreground; the shell's own modes are restored every time it gets the
- * terminal back.
+ * The terminal's owner is the foreground: the driver sends it ^C and ^Z,
+ * and stops a background group that reads with SIGTTIN.  A foreground job
+ * gets the terminal with tcsetpgrp(3), and the shell takes it back when
+ * the job stops or ends.  A stopped job's terminal modes are saved for
+ * when it continues; the shell's own are restored whenever it returns.
  *
- * After fork both the shell and the child put the child into its own
- * group, and for a foreground job the child takes the terminal itself.
- * Doing it on both sides closes the race where either runs first: the
- * child must not exec before it is in its group and owns the terminal,
- * and the shell must not wait on or signal a group that does not exist
- * yet.  The calls on the losing side fail harmlessly and are ignored.
+ * The child must be in its group, and own the terminal if in the
+ * foreground, before it execs; the shell must not wait on or signal a
+ * group that does not exist yet.  So both sides do both after fork,
+ * whichever runs first, and the losing calls fail harmlessly.
  *
  * The shell ignores the job control signals, so ^Z or a background read
- * never stops the shell itself; that also lets it call tcsetpgrp(3)
- * while it is in the background.  SIGINT is caught only to interrupt a
- * read at the prompt.  The child puts all of these back to their
- * defaults before it executes the program.  Signals are blocked across
- * fork until then: a ^C or kill that reaches the new job early stays
- * pending and takes its default action, instead of running the shell's
- * handler in the child and getting lost.
+ * never stops it and it may call tcsetpgrp(3) from the background.  The
+ * child restores the defaults before exec.  Signals stay blocked across
+ * fork until then, so an early ^C or kill waits for the new program
+ * instead of running the shell's handler and getting lost.
  *
- * State changes are collected with waitpid(2) and nowhere else: blocking
- * while a foreground job runs, and with WNOHANG before each prompt.  No
- * signal handler touches the job table, so it needs no locking.  Changes
- * to background jobs are reported before the next prompt, as other
- * shells do by default.
+ * State changes come only from waitpid(2): blocking for a foreground job
+ * and with WNOHANG before each prompt.  No handler touches the job table.
+ * Background changes are reported before the next prompt.
  */
 
 #include <err.h>
@@ -52,7 +40,8 @@
 
 #include "tsh.h"
 
-static_assert(sizeof(pid_t) <= sizeof(int)); /* pids are parsed as int */
+/* Process ids are parsed as int. */
+static_assert(sizeof(pid_t) <= sizeof(int));
 
 static constexpr int shell_sigs[] = {
     SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
@@ -67,17 +56,22 @@ static struct termios shell_tmodes;
 /* Being caught is all it takes to interrupt a read. */
 static void onintr(int) {}
 
+/*
+ * Set up signals and take the terminal, first waiting to be brought
+ * forward if started in the background.  SIGINT has no SA_RESTART, so
+ * ^C interrupts getline().
+ */
 void job_init(void) {
     interactive = isatty(STDIN_FILENO) == 1;
 
-    /* If we were started in the background, wait to be brought forward. */
     if (interactive) {
-        for (pid_t pgrp; (pgrp = getpgrp()) != tcgetpgrp(STDIN_FILENO);) {
+        pid_t pgrp = getpgrp();
+        pid_t fg = 0;
+        while ((fg = tcgetpgrp(STDIN_FILENO)) != -1 && fg != pgrp) {
             kill(-pgrp, SIGTTIN);
         }
     }
 
-    /* No SA_RESTART, so that ^C interrupts getline() at the prompt. */
     for (size_t i = 0; i < countof(shell_sigs); i++) {
         struct sigaction sa = {
             .sa_handler = shell_sigs[i] == SIGINT ? onintr : SIG_IGN,
@@ -120,10 +114,7 @@ int job_id(const struct job *j) { return (int)(j - jobs) + 1; }
 
 int job_status(void) { return last_status; }
 
-/*
- * Take a free slot for a job running argv.  The slot belongs to the job
- * from now on, even before it has a process.
- */
+/* Take a free slot for argv; it is the job's even before it has a process. */
 struct job *job_alloc(char *const argv[]) {
     auto j = jobs;
     while (j < jobs + max_jobs && j->cmd != nullptr) {
@@ -187,10 +178,7 @@ struct job *job_find(const char *spec) {
     return job_bypid(n);
 }
 
-/*
- * The current job is the one fg and bg act on by default: the job most
- * recently started in the background or stopped.
- */
+/* The default for fg and bg: the job last stopped or put in background. */
 struct job *job_current(void) {
     struct job *cur = nullptr;
 
@@ -205,7 +193,7 @@ struct job *job_current(void) {
 
 static constexpr size_t describe_len = sizeof("Signal 2147483647");
 
-/* How the job is doing, in words, using buf for the words that vary. */
+/* How the job is doing, in words; buf holds those that vary. */
 static const char *describe(const struct job *j,
                             char buf[static describe_len]) {
     int status = j->status;
@@ -269,13 +257,13 @@ static void record(pid_t pid, int status) {
 }
 
 /*
- * Collect state changes without waiting, then report the jobs that
- * changed, or all jobs, and forget those that are done.
+ * Collect state changes without waiting, report changed jobs (or all),
+ * and forget those that are done.
  */
 void job_notify(bool all) {
     int status = 0;
-    for (pid_t pid;
-         (pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0;) {
+    pid_t pid = 0;
+    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0) {
         record(pid, status);
     }
 
@@ -334,9 +322,8 @@ static void wait_for(const struct job *j) {
 }
 
 /*
- * A foreground job has stopped or ended.  Keep its status, and report it
- * unless it simply exited.  The report starts on a new line, after the
- * ^Z or ^C the terminal echoed.
+ * Keep the status of a foreground job that stopped or ended, and report
+ * it unless it simply exited, on a new line after the echoed ^Z or ^C.
  */
 static void settle(struct job *j) {
     j->notify = false;
@@ -377,10 +364,7 @@ void job_bg(struct job *j) {
     }
 }
 
-/*
- * Send sig to job j.  As other shells do, a stopped job that is told to
- * terminate or hang up is continued too, so that it can.
- */
+/* Send sig to j, continuing a stopped job told to terminate or hang up. */
 bool job_kill(struct job *j, int sig) {
     if (kill(-j->pid, sig) == -1) {
         return false;
@@ -404,10 +388,9 @@ void job_start(const char *file, const struct cmd *c) {
     sigprocmask(SIG_BLOCK, &all, &saved);
     pid_t pid = fork();
     if (pid == 0) {
-        pid = getpid();
-        setpgid(pid, pid);
+        setpgid(0, 0);
         if (interactive && !c->bg) {
-            tcsetpgrp(STDIN_FILENO, pid);
+            tcsetpgrp(STDIN_FILENO, getpgrp());
         }
         sig_default();
         execute(file, c->argv);
