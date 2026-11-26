@@ -1,22 +1,8 @@
 /*
- * tsh: a small shell with job control.
- *
- * Each line is one command: words separated by blanks, the first naming a
- * builtin or a program.  A program runs as a job, one process in its own
- * process group.  A trailing "&" runs it in the background; otherwise the
- * shell waits until it ends or stops.
- *
- * The process group that owns the terminal is the foreground, and the
- * terminal driver sends it ^C (SIGINT) and ^Z (SIGTSTP) directly.  The
- * shell only decides who owns the terminal (job.c); it sends signals
- * itself just for fg, bg, kill and exit.
- *
- * Everything is synchronous.  Job state comes from waitpid(2), blocking
- * for a foreground job and polling before each prompt.  The one signal
- * handler, for SIGINT, only interrupts reading, so ^C abandons the line.
- *
- * Without a terminal on standard input there is no prompt and no
- * terminal handoff; jobs run the same way.
+ * Read one command per line.  The last command status survives blank
+ * lines and supplies the default for exit and end of input.  Batch input
+ * is unbuffered so a foreground child can read from the same descriptor
+ * immediately after its command line, even on a pipe.
  */
 
 #include <err.h>
@@ -26,21 +12,23 @@
 
 #include "tsh.h"
 
-static void eval(char *line) {
+static int eval(char *line, int status) {
     struct cmd c = parse_line(line);
 
     if (c.argc == 0) {
         if (c.bg) {
+            status = 2;
             warnx("syntax error near '&'");
         }
-    } else if (!builtin(c.argc, c.argv)) {
-        char *file = lookup(c.argv[0]);
+    } else if (!builtin(c.argc, c.argv, &status)) {
+        char *file = lookup(c.argv[0], &status);
         if (file != nullptr) {
-            job_start(file, &c);
+            status = job_start(file, &c);
         }
         free(file);
     }
     free(c.argv);
+    return status;
 }
 
 int main(int argc, char *argv[]) {
@@ -51,6 +39,10 @@ int main(int argc, char *argv[]) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
     job_init();
 
+    if (!interactive && setvbuf(stdin, nullptr, _IONBF, 0) != 0) {
+        errx(1, "cannot disable stdin buffering");
+    }
+    int status = 0;
     char *line = nullptr;
     size_t size = 0;
     for (;;) {
@@ -60,7 +52,7 @@ int main(int argc, char *argv[]) {
             fflush(stdout);
         }
         if (getline(&line, &size, stdin) != -1) {
-            eval(line);
+            status = eval(line, status);
         } else if (feof(stdin)) {
             break;
         } else if (errno == EINTR) {
@@ -75,5 +67,5 @@ int main(int argc, char *argv[]) {
         puts("exit");
     }
     job_hangup();
-    return job_status();
+    return status;
 }

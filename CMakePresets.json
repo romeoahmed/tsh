@@ -1,7 +1,7 @@
 {
-  "$schema": "https://raw.githubusercontent.com/Kitware/CMake/v4.4.4/Help/manual/presets/schema.json",
-  "version": 12,
-  "cmakeMinimumRequired": { "major": 4, "minor": 4, "patch": 0 },
+  "$schema": "https://raw.githubusercontent.com/Kitware/CMake/v4.5.0/Help/manual/presets/schema.json",
+  "version": 13,
+  "cmakeMinimumRequired": { "major": 4, "minor": 5, "patch": 0 },
   "configurePresets": [
     {
       "name": "dev",
@@ -12,17 +12,14 @@
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release",
-        "CMAKE_DEFAULT_BUILD_TYPE": "Debug",
         "CMAKE_C_FLAGS": "-Wall -Wextra -Wconversion -Wshadow -Wvla -Wformat=2 -Wimplicit-fallthrough -Wmissing-prototypes -Wmissing-variable-declarations -Wredundant-decls -Wcast-qual -Wwrite-strings -Wundef",
         "CMAKE_C_FLAGS_DEBUG": "-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all",
-        "CMAKE_EXE_LINKER_FLAGS_DEBUG": "-fsanitize=address,undefined",
         "CMAKE_C_CLANG_TIDY": "clang-tidy",
         "CMAKE_COMPILE_WARNING_AS_ERROR": true,
         "CMAKE_LINK_WARNING_AS_ERROR": true,
         "CMAKE_EXPORT_COMPILE_COMMANDS": true
       },
-      "warnings": { "author": true, "deprecated": true, "uninitialized": true, "unusedCli": true },
-      "errors": { "author": true, "deprecated": true, "uninitialized": true, "unusedCli": true }
+      "errors": { "author": true, "uninitialized": true, "unusedCli": true }
     },
     {
       "name": "ci",

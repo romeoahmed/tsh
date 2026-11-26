@@ -1,8 +1,6 @@
 /*
- * Signal names and descriptions, for kill and for job reports.
- *
- * The table is ours, indexed by signal number: strsignal(3) wording
- * differs between systems, and sig2str(3) is too new to rely on.
+ * Use the same signal names for kill and the same job descriptions on
+ * both platforms.  strsignal(3) wording varies across systems and locales.
  */
 
 #include <signal.h>

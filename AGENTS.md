@@ -1,51 +1,49 @@
-# AGENTS.md
+# Working on tsh
 
-tsh is a small job-control shell in GNU C23. README.md covers usage and
-design; each source file opens with a comment on its part.
+tsh is a GNU C23 shell for Linux and macOS. See [README.md](README.md)
+for the command language and examples.
 
 ## Build and test
 
-```
-cmake --workflow --preset dev     # configure, build, test
-cmake --workflow --preset local   # same, if CMakeUserPresets.json exists
-cmake --workflow --preset ci      # what CI runs on ubuntu-26.04
-ctest --preset dev -R pty         # one group of tests
-```
+- From the repository root, run `cmake --workflow --preset dev` to
+  configure, build and test. Use `cmake --workflow --preset local` when
+  `CMakeUserPresets.json` defines that workflow. Ubuntu CI runs
+  `cmake --workflow --preset ci`.
+- Format changed C sources and headers with clang-format before testing.
+  Use clang-format and clang-tidy 22 or later. The presets treat warnings
+  as errors and enable ASan and UBSan in Debug.
+- After building, run `ctest --preset dev -R '^pty\.'` for the terminal
+  scenarios. Use the matching test preset when working with `local`.
 
-The build fails on any compiler, linker, clang-tidy or CMake warning;
-clang-tidy and clang-format must be 22 or later. Debug builds use ASan
-and UBSan. Run clang-format on changed files before testing; the
-`format` test checks them.
+## Shell invariants
 
-## Layout
+- `src/tsh.h` holds the shared declarations. `src/job.c` owns process
+  groups, terminal handoff and the job table. Record child state changes
+  from `waitpid`. Signal handlers may call only async-signal-safe functions.
+- Keep program lookup in `src/exec.c` and launch with `execv`. Never
+  invoke a system shell. This rules out `system`, `popen`, and the
+  shell fallback in `execvp` and `execlp`.
+- Cover behavior changes with a scenario in `tests/pty.c`. Match output
+  that proves the event occurred, accounting for terminal echo. Never
+  sleep to synchronize steps. Use `tests/trapsig.c` for a reader that
+  must survive suspension. On macOS its resumed read can return `EINTR`.
+  `tests/batch.cmake` checks file and pipe input and command status.
 
-- `src/`: the shell. `tsh.h` holds all shared declarations; `job.c` holds
-  process groups, terminal handoff, signals and the job table.
-- `tests/`: unit tests (`test_*.c`, using `check.h`), the pty end-to-end
-  driver (`pty.c`) and its helper job (`trapsig.c`).
+## Code conventions
 
-## Conventions
-
-- Write GNU C23: `nullptr`, `constexpr`, `auto`, attributes, `countof`,
-  `must()` for allocations, `err(3)` for errors. No `(void)` casts on
-  ignored results; where glibc marks a result `warn_unused_result`, as for
-  `read` and `write`, GCC rejects the cast anyway, so handle it.
-- Spell contracts in types: `buf[static n]` for a parameter that needs n
-  elements, `char *const argv[]` for vectors that are only read, an
-  unnamed parameter for one that is unused. Strings stay `const char *`:
-  an array bound cannot say "NUL-terminated", and GCC checks the bound.
-  Initialize every local where it is defined; pass scratch buffers as
-  compound literals such as `(char[n]){}` rather than keeping them static.
-- Comments and text in English. Explain a file's part and the reasons in
-  its opening comment; comment functions only when the code cannot say it;
-  keep comments out of function bodies.
-- In CMake, put what the code needs on targets (`target_*`, file sets,
-  test properties) and the checks in `CMakePresets.json`. The only
-  project-wide variables are the C standard ones; CMakeLists.txt says why.
-- Never run a system shell: no `system`, `popen`, `execvp` or `execlp`.
-- Signal handlers may only use async-signal-safe functions. Job state
-  changes only through `waitpid` in job.c, never in a handler.
-- Behavior changes get a pty scenario. Steps wait for output that proves
-  something happened; they never sleep.
-- On macOS a terminal read that was stopped and continued fails with
-  EINTR, so `cat` cannot be resumed there; use `trapsig` in tests.
+- Follow the GNU C23 idioms in nearby code, including `nullptr`,
+  `constexpr`, `auto`, attributes and `countof`. Use `must()` for
+  allocations and the `err(3)` family for diagnostics. Handle required
+  return values, including those of `read` and `write`. Omit `(void)`
+  casts on discarded results.
+- Express minimum buffer sizes as `buf[static n]`, read-only argument
+  slots as `char *const argv[]`, and strings as `const char *`. Leave
+  unused parameters unnamed. Initialize locals at their definitions and
+  use compound literals such as `(char[n]){}` for temporary buffers.
+- Write comments and documentation in English. Open each source file
+  with its purpose. Put ordering constraints, ownership and portability
+  notes above the function or declaration they explain. Keep function
+  bodies free of comments.
+- Put build requirements on CMake targets and tests. Keep development
+  checks in `CMakePresets.json`. The C dialect settings are project-wide
+  so the compiler and analysis tools use the same language mode.

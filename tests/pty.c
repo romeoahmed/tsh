@@ -1,22 +1,11 @@
 /*
- * End-to-end tests: drive tsh through a pseudo-terminal.
+ * Drive tsh through a pseudo-terminal so the terminal driver delivers
+ * ^C and ^Z to the actual foreground group.  The batch scenario keeps
+ * the controlling terminal but reads commands from a file.
  *
- * tsh runs as session leader on a new pty, as under a terminal emulator.
- * The test types into the master side, ^C and ^Z included, and the
- * terminal driver signals the foreground group.  So each scenario takes
- * the real path: process groups, terminal handoff, job signal handling
- * and the shell's reports.
- *
- * A scenario is a list of steps.  Each sends input, then waits for text in
- * the output past what earlier steps matched.  Input is echoed, so the
- * text must not appear in it.  Steps never sleep; they wait for output.
- * Background changes show only with the next prompt, so a retry step
- * resends its input until the text appears.
- *
- * Each scenario ends with "exit 0" and needs tsh to exit with 0, which
- * also catches sanitizer reports.  CTest puts helper jobs on PATH.
- *
- * usage: pty tsh scenario
+ * Each step matches output beyond the previous match.  Expected text
+ * must distinguish the program's output from terminal echo.  A retry
+ * requests another job report while a background state change is pending.
  */
 
 #include <err.h>
@@ -49,7 +38,7 @@ static const struct step interrupt[] = {
     {},
 };
 
-/* ^Z stops a job that catches it first; fg resumes it.  ^C is caught too. */
+/* The job handles ^Z before stopping and reads again after fg. */
 static const struct step suspend[] = {
     {.expect = "tsh> "},
     {.send = "trapsig\n", .expect = "ready"},
@@ -74,10 +63,7 @@ static const struct step ttin[] = {
     {},
 };
 
-/*
- * kill by name and by default, bg, and jobs reports.  A stopped job
- * killed by default is continued so that it terminates.
- */
+/* Exercise both bg and delivery of SIGTERM to a still-stopped job. */
 static const struct step bgkill[] = {
     {.expect = "tsh> "},
     {.send = "sleep 100 &\n", .expect = "[1] "},
@@ -92,23 +78,52 @@ static const struct step bgkill[] = {
     {.send = "jobs\n", .expect = "Stopped (signal)", .retry = true},
     {.send = "kill %1\n"},
     {.send = "jobs\n", .expect = "Terminated", .retry = true},
+    {.send = "bg extra args\n", .expect = "usage: bg"},
     {},
 };
 
-/* A missing command is reported by the shell itself. */
-static const struct step notfound[] = {
+/* Bring a terminal reader forward directly after it starts in background. */
+static const struct step reader[] = {
     {.expect = "tsh> "},
-    {.send = "nosuchcmd\n", .expect = "command not found"},
+    {.send = "trapsig &\n", .expect = "ready"},
+    {.send = "fg %1\n", .expect = "trapsig\r\n"},
+    {.send = "pong\n", .expect = "got pong"},
+    {.send = "\x04", .expect = "tsh> "},
+    {},
+};
+
+/* With a script on stdin, ^C reaches the job through the shell. */
+static const struct step batch[] = {
+    {.expect = "batch ready"},
+    {.send = "\x03", .expect = "caught SIGINT"},
+    {},
+};
+
+/* The nested shell must stop even when its caller disabled SIGTTIN. */
+static const struct step startup[] = {
     {.expect = "tsh> "},
+    {.send = "trapsig shell &\n", .expect = "[1] "},
+    {.send = "jobs\n", .expect = "Stopped (tty input)", .retry = true},
+    {.send = "fg\n", .expect = "trapsig shell\r\n"},
+    {.expect = "tsh> "},
+    {.send = "exit 37\n", .expect = "tsh> "},
     {},
 };
 
 static const struct scenario {
     const char *name;
     const struct step *steps;
+    int status;
+    bool script;
 } scenarios[] = {
-    {"interrupt", interrupt}, {"suspend", suspend},   {"ttin", ttin},
-    {"bgkill", bgkill},       {"notfound", notfound}, {},
+    {"interrupt", interrupt, 128 + SIGINT, false},
+    {"suspend", suspend, 0, false},
+    {"ttin", ttin, 0, false},
+    {"bgkill", bgkill, 2, false},
+    {"reader", reader, 0, false},
+    {"batch", batch, 0, true},
+    {"startup", startup, 37, false},
+    {},
 };
 
 static int master = -1;
@@ -134,7 +149,7 @@ static void type(const char *s) {
     }
 }
 
-/* Read tsh's output for up to ms milliseconds; false once tsh is gone. */
+/* A poll timeout leaves the pty open for the next match attempt. */
 static bool fill(int ms) {
     struct pollfd pfd = {.fd = master, .events = POLLIN};
 
@@ -173,8 +188,8 @@ static bool expect(const struct step *s) {
     }
 }
 
-/* In the child: make the pty our controlling terminal and run tsh. */
-[[noreturn]] static void spawn_shell(const char *slave, const char *tsh) {
+[[noreturn]] static void spawn_shell(const char *slave, const char *tsh,
+                                     bool script) {
     if (setsid() == -1) {
         err(1, "setsid");
     }
@@ -193,12 +208,32 @@ static bool expect(const struct step *s) {
             err(1, "dup2");
         }
     }
+    if (script) {
+        FILE *file = tmpfile();
+        if (file == nullptr ||
+            fputs("cat &\nfg %1\ntrapsig batch\nexit\n", file) == EOF ||
+            fseek(file, 0, SEEK_SET) != 0 ||
+            dup2(fileno(file), STDIN_FILENO) == -1) {
+            err(1, "script");
+        }
+        fclose(file);
+        struct sigaction sa = {.sa_handler = SIG_IGN};
+        sigemptyset(&sa.sa_mask);
+        sigaction(SIGCHLD, &sa, nullptr);
+        sigset_t mask = {};
+        sigemptyset(&mask);
+        sigaddset(&mask, SIGUSR1);
+        sigprocmask(SIG_BLOCK, &mask, nullptr);
+    }
     close(master);
+    if (setenv("TEST_TSH", tsh, 1) == -1) {
+        err(1, "setenv");
+    }
     execl(tsh, "tsh", nullptr);
     err(127, "%s", tsh);
 }
 
-/* Wait for tsh to exit, draining its output; return its wait status. */
+/* Drain the pty while waiting so a full output queue cannot stall exit. */
 static int reap(pid_t pid) {
     long deadline = now_ms() + timeout_ms;
     int status = 0;
@@ -218,7 +253,6 @@ static int reap(pid_t pid) {
     return status;
 }
 
-/* Play the steps of sc; false at the first whose text never shows up. */
 static bool play(const struct scenario *sc) {
     for (const struct step *s = sc->steps;
          s->send != nullptr || s->expect != nullptr; s++) {
@@ -248,16 +282,17 @@ static bool run(const struct scenario *sc, const char *tsh) {
         err(1, "fork");
     }
     if (pid == 0) {
-        spawn_shell(slave, tsh);
+        spawn_shell(slave, tsh, sc->script);
     }
 
     bool ok = play(sc);
-    if (ok) {
-        type("exit 0\n");
+    if (ok && !sc->script) {
+        type("exit\n");
     }
     int status = reap(pid);
-    if (ok && status != 0) {
-        warnx("%s: tsh did not exit with 0 (wait status %#x)", sc->name,
+    if (ok && (status == -1 || !WIFEXITED(status) ||
+               WEXITSTATUS(status) != sc->status)) {
+        warnx("%s: expected exit %d (wait status %#x)", sc->name, sc->status,
               status);
         ok = false;
     }

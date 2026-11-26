@@ -1,13 +1,7 @@
 /*
- * Finding and executing programs.
- *
- * Programs are looked up before fork, so a missing command is reported by
- * the shell and never becomes a job.  The search is ours because execvp(3)
- * falls back to /bin/sh on ENOEXEC, and tsh must not run a system shell.
- *
- * A name with a slash is used as is; others are searched for in PATH,
- * where an empty entry is the current directory.  Without PATH, the
- * default from confstr(3) is used.
+ * Resolve programs before fork so a failed lookup never takes a job slot.
+ * Searching PATH here lets the child use execv(3) and report ENOEXEC
+ * directly.  An empty PATH component names the current directory.
  */
 
 #include <err.h>
@@ -48,12 +42,17 @@ static char *search_path(void) {
     return buf;
 }
 
-/* Return the file to run for name, or say why there is none. */
-char *lookup(const char *name) {
+static int exec_status(int error) {
+    return error == ENOENT || error == ENOTDIR ? 127 : 126;
+}
+
+/* Return an owned path, or set *status and report the lookup error. */
+char *lookup(const char *name, int *status) {
     if (strchr(name, '/') != nullptr) {
         if (executable(name)) {
             return must(strdup(name));
         }
+        *status = exec_status(errno);
         warn("%s", name);
         return nullptr;
     }
@@ -61,6 +60,7 @@ char *lookup(const char *name) {
     char *path = search_path();
     char *rest = path;
     char *file = nullptr;
+    int error = ENOENT;
     for (char *dir = strsep(&rest, ":"); dir != nullptr;
          dir = strsep(&rest, ":")) {
         if (asprintf(&file, "%s/%s", *dir != '\0' ? dir : ".", name) == -1) {
@@ -69,20 +69,24 @@ char *lookup(const char *name) {
         if (executable(file)) {
             break;
         }
+        if (exec_status(errno) == 126) {
+            error = errno;
+        }
         free(file);
         file = nullptr;
     }
     free(path);
     if (file == nullptr) {
-        warnx("%s: command not found", name);
+        *status = exec_status(error);
+        warnx("%s: %s", name,
+              *status == 127 ? "command not found" : strerror(error));
     }
     return file;
 }
 
-/* Replace the child with file, or exit as shells do: 127 or 126. */
 void execute(const char *file, char *const argv[]) {
     execv(file, argv);
     int error = errno;
     warn("%s", argv[0]);
-    _exit(error == ENOENT ? 127 : 126);
+    _exit(exec_status(error));
 }

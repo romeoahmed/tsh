@@ -1,16 +1,7 @@
 /*
- * Builtin commands.  They run inside the shell because they act on it:
- * its working directory, its exit, its job table.
- *
- *     cd [dir]                change directory, by default to $HOME
- *     exit [status]           hang up on remaining jobs and exit
- *     jobs                    list jobs
- *     fg [job]                continue a job in the foreground
- *     bg [job]                continue a stopped job in the background
- *     kill [-sig] target...   send a signal, SIGTERM by default
- *
- * A job is %n or a process id and defaults to the current job.  A kill
- * target is %n for a whole job, or any process id.
+ * Builtins run in the shell so they can change its directory, control its
+ * jobs or exit with the previous command's status.  A %n operand names a
+ * job's process group.  A numeric operand to kill names one process.
  */
 
 #include <err.h>
@@ -22,45 +13,48 @@
 
 #include "tsh.h"
 
-static void b_cd(int argc, char *const argv[]) {
+static int b_cd(size_t argc, char *const argv[]) {
     if (argc > 2) {
         warnx("usage: cd [dir]");
-        return;
+        return 2;
     }
     const char *dir = argc == 2 ? argv[1] : getenv("HOME");
     if (dir == nullptr) {
         warnx("cd: HOME not set");
-    } else if (chdir(dir) == -1) {
-        warn("cd: %s", dir);
+        return 1;
     }
+    if (chdir(dir) == -1) {
+        warn("cd: %s", dir);
+        return 1;
+    }
+    return 0;
 }
 
-static void b_exit(int argc, char *const argv[]) {
-    int status = job_status();
-
+static int b_exit(size_t argc, char *const argv[], int status) {
     if (argc > 2 ||
         (argc == 2 && (!parse_number(argv[1], &status) || status > 255))) {
         warnx("usage: exit [0-255]");
-        return;
+        return 2;
     }
     job_hangup();
     exit(status);
 }
 
-static void b_jobs(int argc, char *const[]) {
+static int b_jobs(size_t argc, char *const[]) {
     if (argc > 1) {
         warnx("usage: jobs");
-        return;
+        return 2;
     }
     job_notify(true);
+    return 0;
 }
 
-/* The job that fg or bg acts on, or nullptr after saying why not. */
-static struct job *target(int argc, char *const argv[]) {
+static int move_job(size_t argc, char *const argv[]) {
     if (argc > 2) {
         warnx("usage: %s [job]", argv[0]);
-        return nullptr;
+        return 2;
     }
+    job_collect();
     struct job *j = argc == 2 ? job_find(argv[1]) : job_current();
     if (j == nullptr) {
         if (argc == 2) {
@@ -68,89 +62,88 @@ static struct job *target(int argc, char *const argv[]) {
         } else {
             warnx("%s: no current job", argv[0]);
         }
-        return nullptr;
+        return 1;
     }
     if (j->state == JOB_DONE) {
         warnx("%s: %%%d: job has terminated", argv[0], job_id(j));
-        return nullptr;
+        return 1;
     }
-    return j;
-}
-
-static void b_fg(int argc, char *const argv[]) {
-    struct job *j = target(argc, argv);
-
-    if (j != nullptr) {
+    if (strcmp(argv[0], "fg") == 0) {
         puts(j->cmd);
-        job_fg(j);
-    }
-}
-
-static void b_bg(int argc, char *const argv[]) {
-    struct job *j = target(argc, argv);
-
-    if (j == nullptr) {
-        return;
+        return job_fg(j);
     }
     if (j->state == JOB_RUNNING) {
         warnx("bg: %%%d: job already in background", job_id(j));
-        return;
+        return 1;
     }
-    job_bg(j);
+    return job_bg(j);
 }
 
-/* Send sig to the whole job for %n, or to the process with that id. */
-static void kill_one(const char *arg, int sig) {
+static bool kill_one(const char *arg, int sig) {
     int pid = 0;
 
     if (arg[0] == '%') {
         struct job *j = job_find(arg);
-        if (j == nullptr) {
+        if (j == nullptr || j->state == JOB_DONE) {
             warnx("kill: %s: no such job", arg);
-        } else if (!job_kill(j, sig)) {
+        } else if (job_kill(j, sig)) {
+            return true;
+        } else {
             warn("kill: %s", arg);
         }
     } else if (!parse_number(arg, &pid) || pid == 0) {
         warnx("kill: %s: not a process id", arg);
     } else if (kill(pid, sig) == -1) {
         warn("kill: %s", arg);
+    } else {
+        return true;
     }
+    return false;
 }
 
-static void b_kill(int argc, char *const argv[]) {
+static int b_kill(size_t argc, char *const argv[]) {
     int sig = SIGTERM;
-    int i = 1;
+    size_t i = 1;
 
     if (argc > 1 && argv[1][0] == '-') {
         sig = sig_number(argv[1] + 1);
         if (sig == -1) {
             warnx("kill: %s: unknown signal", argv[1] + 1);
-            return;
+            return 2;
         }
         i++;
     }
     if (i == argc) {
         warnx("usage: kill [-sig] %%job | pid ...");
-        return;
+        return 2;
     }
+    job_collect();
+    int status = 0;
     for (; i < argc; i++) {
-        kill_one(argv[i], sig);
+        if (!kill_one(argv[i], sig)) {
+            status = 1;
+        }
     }
+    return status;
 }
 
 static const struct {
     const char *name;
-    void (*run)(int argc, char *const argv[]);
+    int (*run)(size_t argc, char *const argv[]);
 } builtins[] = {
-    {"bg", b_bg}, {"cd", b_cd},     {"exit", b_exit},
-    {"fg", b_fg}, {"jobs", b_jobs}, {"kill", b_kill},
+    {"bg", move_job}, {"cd", b_cd},     {"fg", move_job},
+    {"jobs", b_jobs}, {"kill", b_kill},
 };
 
-/* Run argv if it is a builtin and say whether it was. */
-bool builtin(int argc, char *const argv[]) {
+/* On a match, replace the previous command status with the builtin result. */
+bool builtin(size_t argc, char *const argv[], int *status) {
+    if (strcmp(argv[0], "exit") == 0) {
+        *status = b_exit(argc, argv, *status);
+        return true;
+    }
     for (size_t i = 0; i < countof(builtins); i++) {
         if (strcmp(argv[0], builtins[i].name) == 0) {
-            builtins[i].run(argc, argv);
+            *status = builtins[i].run(argc, argv);
             return true;
         }
     }

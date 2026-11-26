@@ -1,8 +1,8 @@
-cmake_minimum_required(VERSION 4.4)
+cmake_minimum_required(VERSION 4.5)
 project(tsh LANGUAGES C)
 
-# Set and required, the standard always appears as -std=gnu23, which
-# clang-tidy and clangd need even where GCC already defaults to C23.
+# Keep the GNU C23 dialect explicit for clang-tidy and clangd, even
+# when the build compiler already defaults to it.
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)

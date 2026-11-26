@@ -1,19 +1,17 @@
 /*
- * trapsig: a test job that catches its own signals and echoes its input.
+ * A terminal reader for the pty scenarios.  It reports signals and
+ * retries interrupted I/O, including the read interrupted by a stop
+ * and continue on macOS.  To suspend like a full-screen program it
+ * restores SIGTSTP's default action and raises it before returning.
  *
- * It prints "ready", then "got <line>" for each line read, and reports
- * each SIGINT, SIGTSTP and SIGCONT it catches.  SIGINT makes it exit.
- * SIGTSTP stops it the way full-screen programs do: restore the default
- * action and raise the signal, which takes effect as the handler returns.
- * SIGCONT reinstalls the SIGTSTP handler.
- *
- * Reads and writes are retried on EINTR.  Caught signals cause it, and so
- * does a stopped and continued terminal read on macOS, which is why cat(1)
- * cannot be resumed there.
+ * Batch mode checks the inherited mask before waiting for SIGINT.
+ * Shell mode starts tsh with SIGTTIN both ignored and blocked.
  */
 
+#include <err.h>
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -62,13 +60,41 @@ static void handler(int sig) {
     errno = saved;
 }
 
-int main(void) {
-    char buf[256] = {};
+[[noreturn]] static void nested_shell(void) {
+    trap(SIGTTIN, SIG_IGN);
+    sigset_t mask = {};
+    sigemptyset(&mask);
+    sigaddset(&mask, SIGTTIN);
+    sigprocmask(SIG_BLOCK, &mask, nullptr);
+    const char *tsh = getenv("TEST_TSH");
+    if (tsh == nullptr) {
+        errx(1, "TEST_TSH not set");
+    }
+    execl(tsh, "tsh", nullptr);
+    err(1, "%s", tsh);
+}
 
+int main(int argc, char *argv[]) {
+    const char *mode = argc == 2 ? argv[1] : "";
+    if (strcmp(mode, "shell") == 0) {
+        nested_shell();
+    }
     trap(SIGINT, handler);
     trap(SIGTSTP, handler);
     trap(SIGCONT, handler);
+    if (strcmp(mode, "batch") == 0) {
+        sigset_t mask = {};
+        sigprocmask(SIG_BLOCK, nullptr, &mask);
+        if (sigismember(&mask, SIGUSR1) != 1) {
+            return 1;
+        }
+        say("batch ready\n");
+        for (;;) {
+            pause();
+        }
+    }
     say("ready\n");
+    char buf[256] = {};
     for (;;) {
         ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
         if (n == -1 && errno == EINTR) {

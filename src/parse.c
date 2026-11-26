@@ -1,13 +1,7 @@
 /*
- * Parsing command lines and numbers.
- *
- * A command line is words separated by blanks, with no quoting or
- * expansion.  A trailing "&", alone or attached to the last word, runs
- * the command in the background.
- *
- * Words are split in place, so argv points into the line.  Each word but
- * the last takes at least two bytes, itself and a blank, which bounds
- * argv without growing it.
+ * Split a line in place.  The caller owns the argv array.  Its words
+ * borrow storage from the line.  Each word except the last needs at least
+ * two bytes (a character and a separator), which bounds the array size.
  */
 
 #include <stdckdint.h>
@@ -43,7 +37,7 @@ struct cmd parse_line(char *line) {
     return c;
 }
 
-/* Parse an unsigned decimal: a job number, pid, signal or exit status. */
+/* Store *n only if the entire decimal string fits in an int. */
 bool parse_number(const char *s, int *n) {
     int v = 0;
 

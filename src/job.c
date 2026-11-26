@@ -1,34 +1,16 @@
 /*
- * Jobs: starting them, moving them between foreground and background,
- * and tracking their state.
+ * Each job's pid is its process group id.  Both parent and child set the
+ * group after fork so either can run first.  Both also perform the terminal
+ * handoff so a foreground child can read as soon as it execs.
  *
- * A job is one process leading its own process group, so its pid is also
- * the group id.  Signals and the terminal go to the whole group.
- *
- * The terminal's owner is the foreground: the driver sends it ^C and ^Z,
- * and stops a background group that reads with SIGTTIN.  A foreground job
- * gets the terminal with tcsetpgrp(3), and the shell takes it back when
- * the job stops or ends.  A stopped job's terminal modes are saved for
- * when it continues; the shell's own are restored whenever it returns.
- *
- * The child must be in its group, and own the terminal if in the
- * foreground, before it execs; the shell must not wait on or signal a
- * group that does not exist yet.  So both sides do both after fork,
- * whichever runs first, and the losing calls fail harmlessly.
- *
- * The shell ignores the job control signals, so ^Z or a background read
- * never stops it and it may call tcsetpgrp(3) from the background.  The
- * child restores the defaults before exec.  Signals stay blocked across
- * fork until then, so an early ^C or kill waits for the new program
- * instead of running the shell's handler and getting lost.
- *
- * State changes come only from waitpid(2): blocking for a foreground job
- * and with WNOHANG before each prompt.  No handler touches the job table.
- * Background changes are reported before the next prompt.
+ * With file or pipe input there is no terminal handoff.  The SIGINT handler
+ * uses only the foreground group id.  The main loop collects state changes
+ * with waitpid, even while it waits for a particular job.
  */
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -40,8 +22,9 @@
 
 #include "tsh.h"
 
-/* Process ids are parsed as int. */
+/* Process ids fit both the command parser and the SIGINT handler. */
 static_assert(sizeof(pid_t) <= sizeof(int));
+static_assert(sizeof(pid_t) <= sizeof(sig_atomic_t));
 
 static constexpr int shell_sigs[] = {
     SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
@@ -50,41 +33,74 @@ static constexpr int shell_sigs[] = {
 bool interactive;
 static struct job jobs[max_jobs];
 static size_t seq;
-static int last_status;
+static volatile sig_atomic_t batch_fg;
+static struct sigaction batch_actions[countof(shell_sigs)];
 static struct termios shell_tmodes;
 
-/* Being caught is all it takes to interrupt a read. */
+/* With SA_RESTART clear, catching SIGINT interrupts the prompt read. */
 static void onintr(int) {}
 
-/*
- * Set up signals and take the terminal, first waiting to be brought
- * forward if started in the background.  SIGINT has no SA_RESTART, so
- * ^C interrupts getline().
- */
+static void batch_intr(int sig) {
+    int saved = errno;
+    sig_atomic_t pid = batch_fg;
+    if (pid > 0) {
+        kill(-pid, sig);
+    }
+    errno = saved;
+}
+
+static void set_action(int sig, void (*handler)(int)) {
+    struct sigaction sa = {.sa_handler = handler};
+    sigemptyset(&sa.sa_mask);
+    if (sigaction(sig, &sa, nullptr) == -1) {
+        err(1, "sigaction");
+    }
+}
+
+static void batch_signals(void) {
+    for (size_t i = 0; i < countof(shell_sigs); i++) {
+        int sig = shell_sigs[i];
+        if (sigaction(sig, nullptr, &batch_actions[i]) == -1) {
+            err(1, "sigaction");
+        }
+        if (sig != SIGINT || batch_actions[i].sa_handler != SIG_IGN) {
+            set_action(sig, sig == SIGINT ? batch_intr : SIG_IGN);
+        }
+    }
+}
+
+/* Restore SIGTTIN before waiting for the parent to foreground this shell. */
+static void interactive_signals(void) {
+    sigset_t controls = {};
+    sigemptyset(&controls);
+    sigaddset(&controls, SIGTTIN);
+    set_action(SIGTTIN, SIG_DFL);
+    sigprocmask(SIG_UNBLOCK, &controls, nullptr);
+    pid_t pgrp = getpgrp();
+    pid_t fg = 0;
+    while ((fg = tcgetpgrp(STDIN_FILENO)) != -1 && fg != pgrp) {
+        if (kill(-pgrp, SIGTTIN) == -1) {
+            err(1, "SIGTTIN");
+        }
+    }
+    for (size_t i = 0; i < countof(shell_sigs); i++) {
+        int sig = shell_sigs[i];
+        set_action(sig, sig == SIGINT ? onintr : SIG_IGN);
+        sigaddset(&controls, sig);
+    }
+    sigprocmask(SIG_UNBLOCK, &controls, nullptr);
+}
+
+/* An inherited SIG_IGN for SIGCHLD can discard status before waitpid. */
 void job_init(void) {
     interactive = isatty(STDIN_FILENO) == 1;
 
-    if (interactive) {
-        pid_t pgrp = getpgrp();
-        pid_t fg = 0;
-        while ((fg = tcgetpgrp(STDIN_FILENO)) != -1 && fg != pgrp) {
-            kill(-pgrp, SIGTTIN);
-        }
-    }
-
-    for (size_t i = 0; i < countof(shell_sigs); i++) {
-        struct sigaction sa = {
-            .sa_handler = shell_sigs[i] == SIGINT ? onintr : SIG_IGN,
-        };
-        sigemptyset(&sa.sa_mask);
-        if (sigaction(shell_sigs[i], &sa, nullptr) == -1) {
-            err(1, "sigaction");
-        }
-    }
-
+    set_action(SIGCHLD, SIG_DFL);
     if (!interactive) {
+        batch_signals();
         return;
     }
+    interactive_signals();
     pid_t pid = getpid();
     if (getpgrp() != pid && setpgid(pid, pid) == -1) {
         err(1, "setpgid");
@@ -97,24 +113,20 @@ void job_init(void) {
     }
 }
 
-/* In the child: default actions for the shell's signals, then unblock. */
-static void sig_default(void) {
-    struct sigaction sa = {.sa_handler = SIG_DFL};
-    sigset_t none = {};
-
-    sigemptyset(&sa.sa_mask);
+static void restore_signals(const sigset_t *saved) {
     for (size_t i = 0; i < countof(shell_sigs); i++) {
-        sigaction(shell_sigs[i], &sa, nullptr);
+        int sig = shell_sigs[i];
+        if (interactive) {
+            set_action(sig, SIG_DFL);
+        } else if (sigaction(sig, &batch_actions[i], nullptr) == -1) {
+            err(1, "sigaction");
+        }
     }
-    sigemptyset(&none);
-    sigprocmask(SIG_SETMASK, &none, nullptr);
+    sigprocmask(SIG_SETMASK, saved, nullptr);
 }
 
 int job_id(const struct job *j) { return (int)(j - jobs) + 1; }
 
-int job_status(void) { return last_status; }
-
-/* Take a free slot for argv; it is the job's even before it has a process. */
 struct job *job_alloc(char *const argv[]) {
     auto j = jobs;
     while (j < jobs + max_jobs && j->cmd != nullptr) {
@@ -162,7 +174,6 @@ static struct job *job_bypid(pid_t pid) {
     return nullptr;
 }
 
-/* Find a job by "%n", its job number, or by its process id. */
 struct job *job_find(const char *spec) {
     int n = 0;
 
@@ -178,7 +189,7 @@ struct job *job_find(const char *spec) {
     return job_bypid(n);
 }
 
-/* The default for fg and bg: the job last stopped or put in background. */
+/* Starts and stops determine the current job.  A resume preserves its rank. */
 struct job *job_current(void) {
     struct job *cur = nullptr;
 
@@ -193,7 +204,6 @@ struct job *job_current(void) {
 
 static constexpr size_t describe_len = sizeof("Signal 2147483647");
 
-/* How the job is doing, in words; buf holds those that vary. */
 static const char *describe(const struct job *j,
                             char buf[static describe_len]) {
     int status = j->status;
@@ -227,7 +237,6 @@ static const char *describe(const struct job *j,
     return text;
 }
 
-/* The current job is marked with '+'. */
 static char mark(const struct job *j) { return j == job_current() ? '+' : ' '; }
 
 static void print(const struct job *j) {
@@ -256,17 +265,32 @@ static void record(pid_t pid, int status) {
     }
 }
 
-/*
- * Collect state changes without waiting, report changed jobs (or all),
- * and forget those that are done.
- */
-void job_notify(bool all) {
-    int status = 0;
-    pid_t pid = 0;
-    while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED | WCONTINUED)) > 0) {
+/* Poll with a null fg, or collect changes until fg stops or exits. */
+static void collect(const struct job *fg) {
+    int flags = WUNTRACED | WCONTINUED | (fg == nullptr ? WNOHANG : 0);
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, flags);
+        if (pid == -1 && errno == EINTR) {
+            continue;
+        }
+        if (fg == nullptr && (pid == 0 || (pid == -1 && errno == ECHILD))) {
+            return;
+        }
+        if (pid == -1) {
+            err(1, "waitpid");
+        }
         record(pid, status);
+        if (fg != nullptr && pid == fg->pid && !WIFCONTINUED(status)) {
+            return;
+        }
     }
+}
 
+void job_collect(void) { collect(nullptr); }
+
+void job_notify(bool all) {
+    job_collect();
     for (auto j = jobs; j < jobs + max_jobs; j++) {
         if (j->cmd == nullptr || !(all || j->notify)) {
             continue;
@@ -279,92 +303,87 @@ void job_notify(bool all) {
     }
 }
 
-static bool resume(struct job *j) {
+static bool resume(const struct job *j) {
     if (kill(-j->pid, SIGCONT) == -1) {
         warn("%%%d", job_id(j));
         return false;
     }
-    j->state = JOB_RUNNING;
     return true;
 }
 
-/* Give j the terminal, with the modes it had if it was stopped. */
-static void give_terminal(const struct job *j) {
-    if (interactive) {
-        tcsetpgrp(STDIN_FILENO, j->pid);
-        if (j->state == JOB_STOPPED) {
-            tcsetattr(STDIN_FILENO, TCSADRAIN, &j->tmodes);
-        }
-    }
-}
-
-/* Take the terminal back from j, keeping its modes if it stopped. */
-static void take_terminal(struct job *j) {
-    if (interactive) {
-        tcsetpgrp(STDIN_FILENO, getpgrp());
-        if (j->state == JOB_STOPPED) {
-            tcgetattr(STDIN_FILENO, &j->tmodes);
-        }
-        tcsetattr(STDIN_FILENO, TCSADRAIN, &shell_tmodes);
-    }
-}
-
-static void wait_for(const struct job *j) {
-    while (j->state == JOB_RUNNING) {
-        int status = 0;
-        pid_t pid = waitpid(-1, &status, WUNTRACED);
-        if (pid != -1) {
-            record(pid, status);
-        } else if (errno != EINTR) {
-            err(1, "waitpid");
-        }
-    }
-}
-
-/*
- * Keep the status of a foreground job that stopped or ended, and report
- * it unless it simply exited, on a new line after the echoed ^Z or ^C.
- */
-static void settle(struct job *j) {
-    j->notify = false;
-    if (j->state == JOB_STOPPED) {
-        last_status = 128 + WSTOPSIG(j->status);
-        putchar('\n');
-        print(j);
+static void give_foreground(const struct job *j) {
+    if (!interactive) {
+        batch_fg = j->pid;
         return;
     }
+    tcsetpgrp(STDIN_FILENO, j->pid);
+    if (j->state == JOB_STOPPED) {
+        tcsetattr(STDIN_FILENO, TCSADRAIN, &j->tmodes);
+    }
+}
+
+static void reclaim_foreground(struct job *j) {
+    if (!interactive) {
+        batch_fg = 0;
+        return;
+    }
+    tcsetpgrp(STDIN_FILENO, getpgrp());
+    if (j->state == JOB_STOPPED) {
+        tcgetattr(STDIN_FILENO, &j->tmodes);
+    }
+    tcsetattr(STDIN_FILENO, TCSADRAIN, &shell_tmodes);
+}
+
+static int settle(struct job *j) {
+    j->notify = false;
+    if (j->state == JOB_STOPPED) {
+        putchar('\n');
+        print(j);
+        return 128 + WSTOPSIG(j->status);
+    }
+    int status = 0;
     if (WIFSIGNALED(j->status)) {
         int sig = WTERMSIG(j->status);
-        last_status = 128 + sig;
+        status = 128 + sig;
         if (sig == SIGINT) {
             putchar('\n');
         } else {
             puts(describe(j, (char[describe_len]){}));
         }
     } else {
-        last_status = WEXITSTATUS(j->status);
+        status = WEXITSTATUS(j->status);
     }
     job_free(j);
+    return status;
 }
 
-/* Run j in the foreground until it stops or ends, continuing it first. */
-void job_fg(struct job *j) {
-    give_terminal(j);
-    if (j->state == JOB_RUNNING || resume(j)) {
-        wait_for(j);
+/* For a new job, install the foreground group before unblocking SIGINT. */
+static int foreground(struct job *j, const sigset_t *saved) {
+    give_foreground(j);
+    if (saved != nullptr) {
+        sigprocmask(SIG_SETMASK, saved, nullptr);
     }
-    take_terminal(j);
-    settle(j);
-}
-
-/* Continue a stopped job in the background. */
-void job_bg(struct job *j) {
-    if (resume(j)) {
-        printf("[%d]%c %s &\n", job_id(j), mark(j), j->cmd);
+    if (j->state == JOB_STOPPED && !resume(j)) {
+        reclaim_foreground(j);
+        return 1;
     }
+    collect(j);
+    reclaim_foreground(j);
+    return settle(j);
 }
 
-/* Send sig to j, continuing a stopped job told to terminate or hang up. */
+int job_fg(struct job *j) { return foreground(j, nullptr); }
+
+int job_bg(struct job *j) {
+    if (!resume(j)) {
+        return 1;
+    }
+    j->notify = false;
+    printf("[%d]%c %s &\n", job_id(j), mark(j), j->cmd);
+    return 0;
+}
+
+/* A stopped job may need SIGCONT before it can act on SIGHUP or SIGTERM. */
 bool job_kill(struct job *j, int sig) {
     if (kill(-j->pid, sig) == -1) {
         return false;
@@ -375,11 +394,30 @@ bool job_kill(struct job *j, int sig) {
     return true;
 }
 
-/* Run file as a new job, in the foreground unless c asks otherwise. */
-void job_start(const char *file, const struct cmd *c) {
+[[noreturn]] static void start_child(const char *file, const struct cmd *c,
+                                     const sigset_t *saved) {
+    if (setpgid(0, 0) == -1 && getpgrp() != getpid()) {
+        err(1, "setpgid");
+    }
+    if (interactive && !c->bg) {
+        tcsetpgrp(STDIN_FILENO, getpgrp());
+    }
+    if (!interactive && c->bg) {
+        int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+        if (fd == -1 || dup2(fd, STDIN_FILENO) == -1) {
+            err(1, "/dev/null");
+        }
+        close(fd);
+    }
+    restore_signals(saved);
+    execute(file, c->argv);
+}
+
+int job_start(const char *file, const struct cmd *c) {
+    job_notify(false);
     struct job *j = job_alloc(c->argv);
     if (j == nullptr) {
-        return;
+        return 1;
     }
 
     sigset_t all = {};
@@ -388,31 +426,27 @@ void job_start(const char *file, const struct cmd *c) {
     sigprocmask(SIG_BLOCK, &all, &saved);
     pid_t pid = fork();
     if (pid == 0) {
-        setpgid(0, 0);
-        if (interactive && !c->bg) {
-            tcsetpgrp(STDIN_FILENO, getpgrp());
-        }
-        sig_default();
-        execute(file, c->argv);
+        start_child(file, c, &saved);
     }
-    sigprocmask(SIG_SETMASK, &saved, nullptr);
     if (pid == -1) {
         warn("fork");
+        sigprocmask(SIG_SETMASK, &saved, nullptr);
         job_free(j);
-        return;
+        return 1;
     }
 
     setpgid(pid, pid);
     j->pid = pid;
-    if (c->bg) {
-        printf("[%d] %d\n", job_id(j), pid);
-    } else {
-        job_fg(j);
+    if (!c->bg) {
+        return foreground(j, &saved);
     }
+    sigprocmask(SIG_SETMASK, &saved, nullptr);
+    printf("[%d] %d\n", job_id(j), pid);
+    return 0;
 }
 
-/* On exit, hang up on the jobs that are left, as a terminal would. */
 void job_hangup(void) {
+    job_collect();
     for (auto j = jobs; j < jobs + max_jobs; j++) {
         if (j->cmd != nullptr && j->state != JOB_DONE && !job_kill(j, SIGHUP)) {
             warn("%%%d", job_id(j));
