@@ -1,11 +1,8 @@
-/*
- * Resolve programs before fork so a failed lookup never takes a job slot.
- * Searching PATH here lets the child use execv(3) and report ENOEXEC
- * directly.  An empty PATH component names the current directory.
- */
+/* Find executables before forking so a failed search consumes no job slot. */
 
 #include <err.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,10 +21,10 @@ static bool executable(const char *file) {
         errno = S_ISDIR(st.st_mode) ? EISDIR : EACCES;
         return false;
     }
-    return access(file, X_OK) == 0;
+    return faccessat(AT_FDCWD, file, X_OK, AT_EACCESS) == 0;
 }
 
-static char *search_path(void) {
+static char *copy_search_path(void) {
     const char *path = getenv("PATH");
 
     if (path != nullptr) {
@@ -38,55 +35,69 @@ static char *search_path(void) {
         return must(strdup("/usr/bin:/bin"));
     }
     char *buf = must(malloc(size));
-    confstr(_CS_PATH, buf, size);
+    if (confstr(_CS_PATH, buf, size) == 0) {
+        errx(1, "cannot read the default PATH");
+    }
     return buf;
 }
 
-static int exec_status(int error) {
+static int exec_error_status(int error) {
     return error == ENOENT || error == ENOTDIR ? 127 : 126;
 }
 
-/* Return an owned path, or set *status and report the lookup error. */
-char *lookup(const char *name, int *status) {
+/*
+ * An empty PATH entry names the current directory. If the search fails,
+ * preserve the last error other than ENOENT or ENOTDIR.
+ */
+static char *find_executable(const char *name) {
     if (strchr(name, '/') != nullptr) {
-        if (executable(name)) {
-            return must(strdup(name));
-        }
-        *status = exec_status(errno);
-        warn("%s", name);
-        return nullptr;
+        return executable(name) ? must(strdup(name)) : nullptr;
     }
 
-    char *path = search_path();
+    char *path = copy_search_path();
     char *rest = path;
-    char *file = nullptr;
     int error = ENOENT;
     for (char *dir = strsep(&rest, ":"); dir != nullptr;
          dir = strsep(&rest, ":")) {
+        char *file = nullptr;
         if (asprintf(&file, "%s/%s", *dir != '\0' ? dir : ".", name) == -1) {
             err(1, nullptr);
         }
         if (executable(file)) {
-            break;
+            free(path);
+            return file;
         }
-        if (exec_status(errno) == 126) {
+        if (exec_error_status(errno) == 126) {
             error = errno;
         }
         free(file);
-        file = nullptr;
     }
     free(path);
-    if (file == nullptr) {
-        *status = exec_status(error);
-        warnx("%s: %s", name,
-              *status == 127 ? "command not found" : strerror(error));
-    }
-    return file;
+    errno = error;
+    return nullptr;
 }
 
-void execute(const char *file, char *const argv[]) {
+int run_external(const struct cmd *c, const char *line) {
+    const char *name = c->argv[0];
+    char *file = find_executable(name);
+    if (file != nullptr) {
+        int status = job_start(file, c, line);
+        free(file);
+        return status;
+    }
+    int status = exec_error_status(errno);
+    if (status == 127) {
+        fprintf(stderr, "%s: Command not found\n", name);
+    } else {
+        warn("%s", name);
+    }
+    return status;
+}
+
+/* execv(3) reports ENOEXEC for executable text without an interpreter. */
+void exec_program(const char *file, char *const argv[]) {
     execv(file, argv);
     int error = errno;
     warn("%s", argv[0]);
-    _exit(exec_status(error));
+    _exit(exec_error_status(error));
 }

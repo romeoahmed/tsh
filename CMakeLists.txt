@@ -1,8 +1,7 @@
 cmake_minimum_required(VERSION 4.5)
 project(tsh LANGUAGES C)
 
-# Keep the GNU C23 dialect explicit for clang-tidy and clangd, even
-# when the build compiler already defaults to it.
+# Use the same GNU C23 dialect in the compiler, clang-tidy and clangd.
 set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
@@ -20,5 +19,9 @@ target_compile_definitions(tshcore PUBLIC _GNU_SOURCE)
 add_executable(tsh src/main.c)
 target_link_libraries(tsh PRIVATE tshcore)
 
-enable_testing()
-add_subdirectory(tests)
+set(CACHE{CLANG_FORMAT} TYPE STRING
+    HELP "clang-format executable for the format test" VALUE "")
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()

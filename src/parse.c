@@ -1,55 +1,49 @@
-/*
- * Split a line in place.  The caller owns the argv array.  Its words
- * borrow storage from the line.  Each word except the last needs at least
- * two bytes (a character and a separator), which bounds the array size.
- */
+/* Split command lines into words and read decimal operands. */
 
-#include <stdckdint.h>
+#include <limits.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "tsh.h"
 
-struct cmd parse_line(char *line) {
-    static constexpr char blanks[] = " \t\n\v\f\r";
-    size_t max = (strlen(line) / 2) + 2;
-    struct cmd c = {.argv = must(calloc(max, sizeof(char *)))};
-    char *save = nullptr;
-
-    for (char *w = strtok_r(line, blanks, &save); w != nullptr;
-         w = strtok_r(nullptr, blanks, &save)) {
-        c.argv[c.argc++] = w;
+/*
+ * Count the arguments before allocating argv. Leave the original line
+ * intact for job reports and omit the final background marker from argv.
+ */
+struct cmd parse_line(const char *line) {
+    static constexpr char whitespace[] = " \t\n\v\f\r";
+    line += strspn(line, whitespace);
+    struct cmd c = {};
+    const char *last_word = line;
+    const char *end = line;
+    for (const char *word = line; *word != '\0';
+         word = end + strspn(end, whitespace)) {
+        last_word = word;
+        end = word + strcspn(word, whitespace);
+        c.argc++;
     }
-    if (c.argc == 0) {
-        return c;
-    }
-
-    char *last = c.argv[c.argc - 1];
-    char *amp = last + strlen(last) - 1;
-    if (*amp == '&') {
+    if (end != line && end[-1] == '&') {
         c.bg = true;
-        if (amp == last) {
-            c.argv[--c.argc] = nullptr;
-        } else {
-            *amp = '\0';
+        end--;
+        if (end == last_word) {
+            c.argc--;
         }
+    }
+    c.words = must(strndup(line, (size_t)(end - line)));
+    c.argv = must(calloc(c.argc + 1, sizeof(*c.argv)));
+    char *save = nullptr;
+    for (size_t i = 0; i < c.argc; i++) {
+        c.argv[i] = strtok_r(i == 0 ? c.words : nullptr, whitespace, &save);
     }
     return c;
 }
 
-/* Store *n only if the entire decimal string fits in an int. */
-bool parse_number(const char *s, int *n) {
-    int v = 0;
-
-    if (*s == '\0') {
-        return false;
+/* Return a nonnegative decimal int, or -1 for an invalid operand. */
+int parse_number(const char *s) {
+    if (*s < '0' || *s > '9') {
+        return -1;
     }
-    for (; *s != '\0'; s++) {
-        if (*s < '0' || *s > '9' || ckd_mul(&v, v, 10) ||
-            ckd_add(&v, v, *s - '0')) {
-            return false;
-        }
-    }
-    *n = v;
-    return true;
+    char *end = nullptr;
+    unsigned long value = strtoul(s, &end, 10);
+    return *end == '\0' && value <= INT_MAX ? (int)value : -1;
 }

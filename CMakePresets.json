@@ -1,16 +1,15 @@
 {
   "$schema": "https://raw.githubusercontent.com/Kitware/CMake/v4.5.0/Help/manual/presets/schema.json",
   "version": 13,
-  "cmakeMinimumRequired": { "major": 4, "minor": 5, "patch": 0 },
   "configurePresets": [
     {
       "name": "dev",
       "displayName": "Development",
       "description": "Strict warnings, clang-tidy, and sanitizers in Debug.",
-      "$comment": "CMakeLists.txt holds what the code needs; the checks live here.",
       "generator": "Ninja Multi-Config",
       "binaryDir": "${sourceDir}/build",
       "cacheVariables": {
+        "CLANG_FORMAT": "clang-format",
         "CMAKE_CONFIGURATION_TYPES": "Debug;Release",
         "CMAKE_C_FLAGS": "-Wall -Wextra -Wconversion -Wshadow -Wvla -Wformat=2 -Wimplicit-fallthrough -Wmissing-prototypes -Wmissing-variable-declarations -Wredundant-decls -Wcast-qual -Wwrite-strings -Wundef",
         "CMAKE_C_FLAGS_DEBUG": "-g -O1 -fno-omit-frame-pointer -fsanitize=address,undefined -fno-sanitize-recover=all",

@@ -1,8 +1,4 @@
-/*
- * Builtins run in the shell so they can change its directory, control its
- * jobs or exit with the previous command's status.  A %n operand names a
- * job's process group.  A numeric operand to kill names one process.
- */
+/* Run builtin commands in the shell process. */
 
 #include <err.h>
 #include <signal.h>
@@ -31,8 +27,10 @@ static int b_cd(size_t argc, char *const argv[]) {
 }
 
 static int b_exit(size_t argc, char *const argv[], int status) {
-    if (argc > 2 ||
-        (argc == 2 && (!parse_number(argv[1], &status) || status > 255))) {
+    if (argc == 2) {
+        status = parse_number(argv[1]);
+    }
+    if (argc > 2 || status < 0 || status > 255) {
         warnx("usage: exit [0-255]");
         return 2;
     }
@@ -40,13 +38,53 @@ static int b_exit(size_t argc, char *const argv[], int status) {
     exit(status);
 }
 
+static int b_quit(size_t argc, char *const argv[]) {
+    if (argc != 1) {
+        warnx("usage: quit");
+        return 2;
+    }
+    return b_exit(argc, argv, 0);
+}
+
 static int b_jobs(size_t argc, char *const[]) {
     if (argc > 1) {
         warnx("usage: jobs");
         return 2;
     }
-    job_notify(true);
+    job_list();
     return 0;
+}
+
+/* The Shell Lab driver compares the PID and job ID diagnostics verbatim. */
+static struct job *select_job(const char *name, const char *arg) {
+    if (arg == nullptr) {
+        if (!interactive) {
+            fprintf(stderr, "%s command requires PID or %%jobid argument\n",
+                    name);
+            return nullptr;
+        }
+        struct job *j = job_current();
+        if (j == nullptr) {
+            warnx("%s: no current job", name);
+        }
+        return j;
+    }
+    bool jid = arg[0] == '%';
+    int id = parse_number(jid ? arg + 1 : arg);
+    if (id <= 0) {
+        fprintf(stderr, "%s: argument must be a PID or %%jobid\n", name);
+        return nullptr;
+    }
+    struct job *j = jid ? job_by_jid(id) : job_by_pid(id);
+    if (j != nullptr) {
+        return j;
+    }
+    if (jid) {
+        fprintf(stderr, "%s: No such job\n", arg);
+    } else {
+        fprintf(stderr, "(%s): No such process\n", arg);
+    }
+    return nullptr;
 }
 
 static int move_job(size_t argc, char *const argv[]) {
@@ -55,49 +93,35 @@ static int move_job(size_t argc, char *const argv[]) {
         return 2;
     }
     job_collect();
-    struct job *j = argc == 2 ? job_find(argv[1]) : job_current();
+    struct job *j = select_job(argv[0], argv[1]);
     if (j == nullptr) {
-        if (argc == 2) {
-            warnx("%s: %s: no such job", argv[0], argv[1]);
-        } else {
-            warnx("%s: no current job", argv[0]);
-        }
         return 1;
     }
-    if (j->state == JOB_DONE) {
-        warnx("%s: %%%d: job has terminated", argv[0], job_id(j));
-        return 1;
-    }
-    if (strcmp(argv[0], "fg") == 0) {
-        puts(j->cmd);
-        return job_fg(j);
-    }
-    if (j->state == JOB_RUNNING) {
-        warnx("bg: %%%d: job already in background", job_id(j));
-        return 1;
-    }
-    return job_bg(j);
+    return strcmp(argv[0], "fg") == 0 ? job_fg(j) : job_bg(j);
 }
 
+/* A job ID addresses the whole process group. A PID addresses one process. */
 static bool kill_one(const char *arg, int sig) {
-    int pid = 0;
-
     if (arg[0] == '%') {
-        struct job *j = job_find(arg);
-        if (j == nullptr || j->state == JOB_DONE) {
+        struct job *j = job_by_jid(parse_number(arg + 1));
+        if (j == nullptr) {
             warnx("kill: %s: no such job", arg);
-        } else if (job_kill(j, sig)) {
-            return true;
-        } else {
-            warn("kill: %s", arg);
+            return false;
         }
-    } else if (!parse_number(arg, &pid) || pid == 0) {
-        warnx("kill: %s: not a process id", arg);
-    } else if (kill(pid, sig) == -1) {
-        warn("kill: %s", arg);
+        if (job_kill(j, sig)) {
+            return true;
+        }
     } else {
-        return true;
+        int pid = parse_number(arg);
+        if (pid <= 0) {
+            warnx("kill: %s: not a process id", arg);
+            return false;
+        }
+        if (kill(pid, sig) == 0) {
+            return true;
+        }
     }
+    warn("kill: %s", arg);
     return false;
 }
 
@@ -106,7 +130,7 @@ static int b_kill(size_t argc, char *const argv[]) {
     size_t i = 1;
 
     if (argc > 1 && argv[1][0] == '-') {
-        sig = sig_number(argv[1] + 1);
+        sig = parse_signal(argv[1] + 1);
         if (sig == -1) {
             warnx("kill: %s: unknown signal", argv[1] + 1);
             return 2;
@@ -132,20 +156,18 @@ static const struct {
     int (*run)(size_t argc, char *const argv[]);
 } builtins[] = {
     {"bg", move_job}, {"cd", b_cd},     {"fg", move_job},
-    {"jobs", b_jobs}, {"kill", b_kill},
+    {"jobs", b_jobs}, {"kill", b_kill}, {"quit", b_quit},
 };
 
-/* On a match, replace the previous command status with the builtin result. */
-bool builtin(size_t argc, char *const argv[], int *status) {
+/* Return the command's exit status, or -1 if argv[0] names no builtin. */
+int run_builtin(size_t argc, char *const argv[], int status) {
     if (strcmp(argv[0], "exit") == 0) {
-        *status = b_exit(argc, argv, *status);
-        return true;
+        return b_exit(argc, argv, status);
     }
     for (size_t i = 0; i < countof(builtins); i++) {
         if (strcmp(argv[0], builtins[i].name) == 0) {
-            *status = builtins[i].run(argc, argv);
-            return true;
+            return builtins[i].run(argc, argv);
         }
     }
-    return false;
+    return -1;
 }

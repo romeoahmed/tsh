@@ -1,18 +1,11 @@
-/*
- * A terminal reader for the pty scenarios.  It reports signals and
- * retries interrupted I/O, including the read interrupted by a stop
- * and continue on macOS.  To suspend like a full-screen program it
- * restores SIGTSTP's default action and raises it before returning.
- *
- * Batch mode checks the inherited mask before waiting for SIGINT.
- * Shell mode starts tsh with SIGTTIN both ignored and blocked.
- */
+/* Report the signals and terminal settings a job receives from tsh. */
 
 #include <err.h>
 #include <errno.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <unistd.h>
 
 static void put(const char *s, size_t len) {
@@ -22,7 +15,7 @@ static void put(const char *s, size_t len) {
             continue;
         }
         if (n <= 0) {
-            return;
+            _exit(1);
         }
         s += n;
         len -= (size_t)n;
@@ -35,9 +28,12 @@ static void trap(int sig, void (*fn)(int)) {
     struct sigaction sa = {.sa_handler = fn};
 
     sigemptyset(&sa.sa_mask);
-    sigaction(sig, &sa, nullptr);
+    if (sigaction(sig, &sa, nullptr) == -1) {
+        _exit(1);
+    }
 }
 
+/* Queue a default-action SIGTSTP so the process stops on return. */
 static void handler(int sig) {
     int saved = errno;
 
@@ -60,6 +56,7 @@ static void handler(int sig) {
     errno = saved;
 }
 
+/* Give the nested shell an ignored, blocked SIGTTIN to undo at startup. */
 [[noreturn]] static void nested_shell(void) {
     trap(SIGTTIN, SIG_IGN);
     sigset_t mask = {};
@@ -74,10 +71,70 @@ static void handler(int sig) {
     err(1, "%s", tsh);
 }
 
+/*
+ * Stop with echo off. Report the terminal settings after each SIGCONT,
+ * first in the background and then in the foreground. Block SIGCONT
+ * before stopping so sigwait() also sees a resume delivered early.
+ */
+static void report_echo(void) {
+    struct termios tty = {};
+    if (tcgetattr(STDIN_FILENO, &tty) == -1) {
+        err(1, "tcgetattr");
+    }
+    tty.c_lflag &= ~(tcflag_t)ECHO;
+    if (tcsetattr(STDIN_FILENO, TCSANOW, &tty) == -1) {
+        err(1, "tcsetattr");
+    }
+    sigset_t cont = {};
+    sigemptyset(&cont);
+    sigaddset(&cont, SIGCONT);
+    if (sigprocmask(SIG_BLOCK, &cont, nullptr) == -1) {
+        err(1, "sigprocmask");
+    }
+    if (raise(SIGSTOP) != 0) {
+        err(1, "raise SIGSTOP");
+    }
+    for (int i = 0; i < 2; i++) {
+        int sig = 0;
+        int error = sigwait(&cont, &sig);
+        if (error != 0) {
+            errx(1, "sigwait: %s", strerror(error));
+        }
+        if (tcgetattr(STDIN_FILENO, &tty) == -1) {
+            err(1, "tcgetattr");
+        }
+        say((tty.c_lflag & ECHO) != 0 ? "echo on\n" : "echo off\n");
+    }
+}
+
+/* On macOS a suspended read may return EINTR when the job resumes. */
+static void read_terminal(void) {
+    say("ready\n");
+    char buf[256] = {};
+    for (;;) {
+        ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
+        if (n == -1 && errno == EINTR) {
+            continue;
+        }
+        if (n == -1) {
+            err(1, "read");
+        }
+        if (n == 0) {
+            return;
+        }
+        say("got ");
+        put(buf, (size_t)n);
+    }
+}
+
 int main(int argc, char *argv[]) {
     const char *mode = argc == 2 ? argv[1] : "";
     if (strcmp(mode, "shell") == 0) {
         nested_shell();
+    }
+    if (strcmp(mode, "modes") == 0) {
+        report_echo();
+        return 0;
     }
     trap(SIGINT, handler);
     trap(SIGTSTP, handler);
@@ -93,17 +150,6 @@ int main(int argc, char *argv[]) {
             pause();
         }
     }
-    say("ready\n");
-    char buf[256] = {};
-    for (;;) {
-        ssize_t n = read(STDIN_FILENO, buf, sizeof(buf));
-        if (n == -1 && errno == EINTR) {
-            continue;
-        }
-        if (n <= 0) {
-            return 0;
-        }
-        say("got ");
-        put(buf, (size_t)n);
-    }
+    read_terminal();
+    return 0;
 }
