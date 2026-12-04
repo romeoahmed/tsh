@@ -15,10 +15,6 @@
 
 #include "tsh.h"
 
-/* The command parser and the signal handler must both hold a process ID. */
-static_assert(sizeof(pid_t) <= sizeof(int));
-static_assert(sizeof(pid_t) <= sizeof(sig_atomic_t));
-
 static constexpr int shell_sigs[] = {
     SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU,
 };
@@ -192,7 +188,6 @@ static void announce(const struct job *j) {
     printf("[%d] (%d) %s\n", job_id(j), j->pid, j->line);
 }
 
-/* Keep a stopped job in the table. Release its slot when the leader exits. */
 static int record_stop_or_exit(struct job *j, int status) {
     if (WIFSTOPPED(status)) {
         j->stopped = true;

@@ -8,7 +8,6 @@
 #include <sys/types.h>
 #include <termios.h>
 
-/* The C2y countof macro rejects pointer operands. */
 #if __has_include(<stdcountof.h>)
 #include <stdcountof.h>
 #else
