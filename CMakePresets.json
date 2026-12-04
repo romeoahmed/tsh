@@ -24,10 +24,11 @@
       "name": "ci",
       "inherits": "dev",
       "displayName": "CI",
-      "description": "dev with the LLVM 22 tools of GitHub's ubuntu-26.04 image.",
+      "description": "Build and test with LLVM 23.",
+      "environment": { "PATH": "/usr/lib/llvm-23/bin:$penv{PATH}" },
       "cacheVariables": {
-        "CMAKE_C_CLANG_TIDY": "clang-tidy-22",
-        "CLANG_FORMAT": "clang-format-22"
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_LINKER_TYPE": "LLD"
       }
     }
   ],
