@@ -6,22 +6,36 @@ set(CMAKE_C_STANDARD 23)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 
-add_library(tshcore STATIC
+add_executable(
+    tsh
+    src/main.c
     src/builtin.c
     src/exec.c
     src/job.c
     src/parse.c
-    src/sig.c
+    src/tsh.h
 )
-target_sources(tshcore PUBLIC FILE_SET HEADERS BASE_DIRS src FILES src/tsh.h)
-target_compile_definitions(tshcore PUBLIC _GNU_SOURCE)
+target_compile_definitions(tsh PRIVATE _GNU_SOURCE)
 
-add_executable(tsh src/main.c)
-target_link_libraries(tsh PRIVATE tshcore)
-
-set(CACHE{CLANG_FORMAT} TYPE STRING
-    HELP "clang-format executable for the format test" VALUE "")
+set(CACHE{CLANG_FORMAT}
+    TYPE STRING
+    HELP "clang-format executable for the format test"
+    VALUE ""
+)
 include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
+
+    if(CLANG_FORMAT)
+        get_target_property(sources tsh SOURCES)
+        list(APPEND sources tests/trapsig.c)
+        add_test(
+            NAME format
+            COMMAND "${CLANG_FORMAT}" --dry-run --Werror ${sources}
+            WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}"
+            BUILD_DEPENDS
+            ${sources}
+            .clang-format
+        )
+    endif()
 endif()

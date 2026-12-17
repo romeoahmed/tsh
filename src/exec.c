@@ -30,6 +30,7 @@ static char *copy_search_path(void) {
     if (path != nullptr) {
         return must(strdup(path));
     }
+
     size_t size = confstr(_CS_PATH, nullptr, 0);
     if (size == 0) {
         return must(strdup("/usr/bin:/bin"));
@@ -57,6 +58,7 @@ static char *find_executable(const char *name) {
     char *path = copy_search_path();
     char *rest = path;
     int error = ENOENT;
+
     for (char *dir = strsep(&rest, ":"); dir != nullptr;
          dir = strsep(&rest, ":")) {
         char *file = nullptr;
@@ -72,19 +74,21 @@ static char *find_executable(const char *name) {
         }
         free(file);
     }
+
     free(path);
     errno = error;
     return nullptr;
 }
 
-int run_external(const struct cmd *c, const char *line) {
+int run_external(const struct cmd *c) {
     const char *name = c->argv[0];
     char *file = find_executable(name);
     if (file != nullptr) {
-        int status = job_start(file, c, line);
+        int status = job_start(file, c);
         free(file);
         return status;
     }
+
     int status = exec_error_status(errno);
     if (status == 127) {
         fprintf(stderr, "%s: Command not found\n", name);
@@ -94,7 +98,10 @@ int run_external(const struct cmd *c, const char *line) {
     return status;
 }
 
-/* execv(3) reports ENOEXEC for executable text without an interpreter. */
+/*
+ * Use execv so executable text without a shebang fails with ENOEXEC.
+ * execvp and execlp may run that text through a shell.
+ */
 void exec_program(const char *file, char *const argv[]) {
     execv(file, argv);
     int error = errno;

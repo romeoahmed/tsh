@@ -8,10 +8,8 @@ Checks:
   - performance-*
   - portability-*
   - readability-*
-  - -bugprone-easily-swappable-parameters
   - -bugprone-multi-level-implicit-pointer-conversion  # C converts void * implicitly.
   - -cert-err33-c  # Allow discarded printf results.
-  - -clang-analyzer-optin.taint.GenericTaint  # The caller supplies the executable path.
   - -clang-analyzer-security.insecureAPI.DeprecatedOrUnsafeBufferHandling  # Annex K is optional.
   - -portability-avoid-pragma-once
   - -readability-identifier-length
@@ -19,7 +17,6 @@ Checks:
   - -readability-named-parameter  # C23 allows unnamed parameters in definitions.
 WarningsAsErrors: '*'
 CheckOptions:
-  bugprone-signal-handler.AsyncSafeFunctionSet: POSIX
   # Suggested includes on macOS can refer to private libc headers.
   misc-include-cleaner.MissingIncludes: false
   readability-function-cognitive-complexity.IgnoreMacros: true

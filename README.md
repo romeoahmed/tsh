@@ -1,108 +1,196 @@
 # tsh
 
-tsh is a job-control shell for macOS and Linux, written in GNU C23.
-It runs one command per line and puts each external job in its own process
-group. It implements the [CS:APP Shell Lab](https://csapp.cs.cmu.edu/3e/labs.html).
+A small **job-control shell** for macOS and Linux, written in GNU C23 for
+the [CS:APP Shell Lab](https://csapp.cs.cmu.edu/3e/labs.html). Each external
+command runs in its own process group.
 
-## Build and run
+[Quick start](#quick-start) · [Commands](#commands) · [Script input](#script-input) ·
+[Tests](#tests) · [Shell Lab traces](#shell-lab-traces) · [Source](#reading-the-source)
 
-The development presets require CMake 4.5 or later, Ninja, a GNU C23
-compiler such as GCC 15 or Clang 21, and clang-format and clang-tidy 22
-or later. If `CMakeUserPresets.json` defines `local`, run from the repository root.
-
-```sh
-cmake --workflow --preset local
-./build/Debug/tsh
-```
-
-Use `cmake --workflow --preset dev` in a fresh checkout. To select Homebrew
-LLVM on macOS, run `export PATH="$(brew --prefix llvm)/bin:$PATH" CC=clang`
-before configuring. Both workflows build and test Debug with warnings as errors,
-clang-tidy, AddressSanitizer and UndefinedBehaviorSanitizer. Ubuntu CI uses `ci`.
-
-## Invocation and commands
-
-`tsh [-p]` reads standard input and prints `tsh> ` at a terminal. The
-`-p` option suppresses the prompt and redirects standard error to
-standard output for the lab driver. External programs inherit that redirection.
-
-Whitespace separates arguments. A final `&`, attached or separate, starts
-an external command in the background. Quotes, `$`, `|`, `<` and `>` are
-ordinary characters. A name containing a slash is a pathname. Other names
-are looked up in `PATH`. An empty entry names the current directory. If
-`PATH` is unset, tsh uses the system search path. Executable scripts need
-a `#!` interpreter line.
-
-| Builtin                 | Effect                                                                |
-| ----------------------- | --------------------------------------------------------------------- |
-| `jobs`                  | List each live job's number, leader PID, state and original command.  |
-| `bg [job]`              | Resume a stopped job in the background.                               |
-| `fg [job]`              | Bring the job to the foreground and wait for it to stop or exit.      |
-| `kill [-sig] target...` | Send a signal to each target. The default is `TERM`.                  |
-| `cd [dir]`              | Change directory. The default is the value of `HOME`.                 |
-| `exit [status]`         | Exit with the last command's status or a decimal value from 0 to 255. |
-| `quit`                  | Exit with status 0.                                                   |
-
-For `bg` and `fg`, give a job number such as `%1` or the leader's PID.
-At a terminal, omitting the operand selects the live job most recently
-started or stopped. A script must supply the operand. For `kill`, a job
-number selects the whole process group and a PID selects one process.
-Give the signal as a number or a common uppercase name such as `TERM` or
-`SIGINT`. Signal 0 checks whether the target can be signalled.
-
-## Job control
-
-In this macOS session, Ctrl-Z stops `sleep` and Ctrl-C terminates it.
-The number in brackets identifies a job slot (1–64). tsh reuses the slot
-when the leader exits. The number in parentheses is the leader's PID.
+Press <kbd>Ctrl</kbd>+<kbd>Z</kbd> to stop `sleep`. Resume it in the background,
+bring it back to the foreground, then press <kbd>Ctrl</kbd>+<kbd>C</kbd>.
 
 ```text
 tsh> sleep 60
 ^Z
-Job [1] (4123) stopped by signal 18
+Job [1] (25105) stopped by signal 18
 tsh> bg %1
-[1] (4123) sleep 60
+[1] (25105) sleep 60
 tsh> jobs
-[1] (4123) Running sleep 60
+[1] (25105) Running sleep 60
 tsh> fg %1
 ^C
-Job [1] (4123) terminated by signal 2
+Job [1] (25105) terminated by signal 2
+tsh> quit
 ```
 
-When a foreground job stops, tsh reclaims the terminal, saves the job's
-settings and restores its own. A later `fg` restores the saved settings
-even after `bg`. tsh forwards `SIGINT` and `SIGTSTP` sent to its PID to
-the foreground group. With file or pipe input, child processes inherit
-the caller's signal mask and ignored terminal signals.
+Here `%1` identifies the job and `25105` is its leader's PID. This session
+ran on macOS. PIDs and signal numbers can differ on your machine.
 
-## Script input and exit status
+## Quick start
 
-A foreground program shares tsh's standard input, starting at the byte
-after its command line. Here `cat` reads the second line.
+The development build requires CMake 4.5+, Ninja, a GNU C23 compiler,
+clang-format and clang-tidy 22+, and Python 3.12+.
+
+If you use **Homebrew LLVM on macOS**, select its compiler and tools
+before the first build.
 
 ```sh
-printf 'cat\nhello from stdin\n' | ./build/Debug/tsh
+export PATH="$(brew --prefix llvm)/bin:$PATH" CC=clang
 ```
 
+From the repository root, run the Debug workflow to build and test tsh,
+then start the shell.
+
+```sh
+cmake --workflow --preset dev
+./build/Debug/tsh
+```
+
+If your `CMakeUserPresets.json` defines `local`, substitute it for `dev` in
+both CMake and CTest commands.
+
+<details>
+<summary>Build just the shell in Release mode</summary>
+
+This build needs only CMake, Ninja and a GNU C23 compiler. It uses a separate
+build directory so you can keep the development build.
+
+```sh
+cmake -S . -B build/shell -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+cmake --build build/shell
+./build/shell/tsh
+```
+
+</details>
+
+## Commands
+
+`tsh [-p]` reads one command per line. The prompt appears when standard input
+is the controlling terminal. The [lab driver](#shell-lab-traces) uses `-p`
+to hide the prompt and merge standard error into standard output, including
+output from child processes.
+
+Whitespace separates arguments. Quotes, `$`, `|`, `<` and `>` are literal
+characters. A final `&` starts an external command in the background.
+Both `sleep 60 &` and `sleep 60&` work. Builtins always run in the shell.
+
+For program names containing `/`, tsh uses the given path. Otherwise it
+searches `PATH`. An empty entry means the current directory. If `PATH` is
+unset, tsh uses the system search path. Executable scripts need a `#!`
+interpreter line.
+
+| Builtin                 | Effect                                                          |
+| ----------------------- | --------------------------------------------------------------- |
+| `jobs`                  | Show each job's number, leader PID, state and original command. |
+| `bg [job]`              | Resume a stopped job in the background.                         |
+| `fg [job]`              | Bring a job to the foreground and wait for it to stop or exit.  |
+| `kill [-sig] target...` | Send a signal to each target. The default is `TERM`.            |
+| `cd [dir]`              | Change directory. With no argument, go to `HOME`.               |
+| `exit [status]`         | Exit with the last status or a decimal value from 0 to 255.     |
+| `quit`                  | Exit with status 0.                                             |
+
+### Job control
+
+`bg` and `fg` accept a job number such as `%1` or the leader's PID.
+At a terminal, both default to the job most recently started or stopped.
+Scripts must specify the job. The shell has 64 job slots and reuses a slot
+when its leader exits.
+
+`kill -INT %1` signals the entire process group. A numeric PID targets one
+process. Signals can be numbers or common uppercase names such as `INT`
+and `SIGINT`. Use `kill -0 %1` to check whether the shell can signal a group.
+
+When a foreground job stops, tsh saves its terminal settings. A later
+`fg` restores them even after `bg`.
+The shell restores its own settings after a stop or exit, so changes
+made by `stty` do not persist at the prompt.
+
+## Script input
+
+A foreground program can read the bytes immediately after its command line.
+Try this in your usual shell. The pipe feeds three lines to tsh.
+
+```sh
+printf 'dd bs=1 count=8 status=none\npayload\necho resumed\n' | ./build/Debug/tsh
+```
+
+```text
+payload
+resumed
+```
+
+`dd` reads exactly eight bytes, including the newline after `payload`.
+When it exits, tsh reads the next command and runs `echo resumed`.
 With file or pipe input, background programs read from `/dev/null`.
-The shell reaps children while waiting for more input, including while
-a pipe contains only part of a command.
+The shell still reports job stops and signal terminations while it waits
+for the rest of a line.
 
-A foreground command supplies its exit status. A signal stop or termination
-gives 128 plus the signal number. A missing program or interpreter gives 127.
-Other execution failures give 126. Starting a background job succeeds with
-status 0. Blank lines preserve the last status, initially zero. End of input
-returns that status. On exit, tsh sends `SIGHUP` to the remaining job groups.
+### Exit status
 
-## Shell Lab traces
+The initial status is zero. Blank lines preserve it. At EOF, tsh runs any
+final unterminated command and exits with the last status. On exit, it sends
+`SIGHUP` to the remaining job groups.
 
-From the original handout directory, build the helper programs and run
-the driver with the path to your tsh executable.
+| Event                                      | Status              |
+| ------------------------------------------ | ------------------- |
+| Foreground program exits normally          | Its exit status     |
+| Foreground job stops or dies from a signal | 128 + signal number |
+| Background job starts                      | 0                   |
+| Program or interpreter missing             | 127                 |
+| Other execution failure                    | 126                 |
+
+## Tests
+
+The development workflow runs clang-tidy during the build and enables
+AddressSanitizer and UndefinedBehaviorSanitizer. CTest checks formatting
+and runs the [batch](tests/test_batch.py) and [terminal](tests/test_pty.py)
+suites. Both use Python's standard library. A small C program,
+[trapsig](tests/trapsig.c), reports signals and terminal settings.
+
+Run just the terminal scenarios with CTest.
 
 ```sh
+ctest --preset dev -R '^pty\.'
+```
+
+<details>
+<summary>Time individual tests or run one scenario</summary>
+
+Pass `unittest` options after the executable paths. These commands show
+the three slowest batch tests and run the suspend and resume scenario.
+
+```sh
+python3 tests/test_batch.py build/Debug/tsh --durations=3
+python3 tests/test_pty.py build/Debug/tsh build/tests/Debug/trapsig -k suspend
+```
+
+</details>
+
+### Shell Lab traces
+
+In the extracted [Shell Lab handout](https://csapp.cs.cmu.edu/3e/shlab-handout.tar)
+directory, build the four helpers and run the Perl driver. Replace the path
+with the absolute path to your build.
+
+```sh
+make myspin mysplit mystop myint
 ./sdriver.pl -t trace15.txt -s /path/to/build/Debug/tsh -a "-p"
 ```
 
-The reference output comes from Linux. PIDs, signal numbers and output from
-`/bin/echo` and `/bin/ps` vary by host. Traces 11–13 check the states of
-both the `mysplit` leader and its child.
+The driver sends `SIGINT` and `SIGTSTP` to tsh, which forwards them to
+the foreground process group.
+
+Compare the output with `tshref.out`. The reference comes from Linux, so
+allow for differences in PIDs, signal numbers, `/bin/echo` and `/bin/ps`.
+For traces 11–13, check the state of **both** the `mysplit` leader and
+its child.
+
+## Reading the source
+
+Start in [main.c](src/main.c) and follow one line through
+[parsing](src/parse.c) and [command dispatch](src/builtin.c).
+For an external command, [exec.c](src/exec.c) finds the program and
+[job.c](src/job.c) creates and tracks the process group. In an interactive
+session, it also hands the terminal to the foreground job. See
+[AGENTS.md](AGENTS.md) for the invariants behind these steps.

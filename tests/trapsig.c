@@ -44,7 +44,9 @@ static void handler(int sig) {
     case SIGTSTP:
         say("caught SIGTSTP\n");
         trap(SIGTSTP, SIG_DFL);
-        raise(SIGTSTP);
+        if (raise(SIGTSTP) != 0) {
+            _exit(1);
+        }
         break;
     case SIGCONT:
         say("caught SIGCONT\n");
@@ -56,20 +58,28 @@ static void handler(int sig) {
     errno = saved;
 }
 
-/* Give the nested shell an ignored, blocked SIGTTIN to undo at startup. */
+/*
+ * Give the nested shell an ignored, blocked SIGTTIN to undo at startup.
+ * The test driver sets TEST_TSH to the same executable as the outer shell.
+ */
+// NOLINTBEGIN(clang-analyzer-optin.taint.GenericTaint)
 [[noreturn]] static void nested_shell(void) {
     trap(SIGTTIN, SIG_IGN);
     sigset_t mask = {};
     sigemptyset(&mask);
     sigaddset(&mask, SIGTTIN);
-    sigprocmask(SIG_BLOCK, &mask, nullptr);
-    const char *tsh = getenv("TEST_TSH");
-    if (tsh == nullptr) {
+    if (sigprocmask(SIG_BLOCK, &mask, nullptr) == -1) {
+        err(1, "sigprocmask");
+    }
+
+    const char *shell = getenv("TEST_TSH");
+    if (shell == nullptr) {
         errx(1, "TEST_TSH not set");
     }
-    execl(tsh, "tsh", nullptr);
-    err(1, "%s", tsh);
+    execl(shell, "tsh", nullptr);
+    err(1, "%s", shell);
 }
+// NOLINTEND(clang-analyzer-optin.taint.GenericTaint)
 
 /*
  * Stop with echo off. Report the terminal settings after each SIGCONT,
@@ -85,6 +95,7 @@ static void report_echo(void) {
     if (tcsetattr(STDIN_FILENO, TCSANOW, &tty) == -1) {
         err(1, "tcsetattr");
     }
+
     sigset_t cont = {};
     sigemptyset(&cont);
     sigaddset(&cont, SIGCONT);
@@ -94,6 +105,7 @@ static void report_echo(void) {
     if (raise(SIGSTOP) != 0) {
         err(1, "raise SIGSTOP");
     }
+
     for (int i = 0; i < 2; i++) {
         int sig = 0;
         int error = sigwait(&cont, &sig);
@@ -136,12 +148,15 @@ int main(int argc, char *argv[]) {
         report_echo();
         return 0;
     }
+
     trap(SIGINT, handler);
     trap(SIGTSTP, handler);
     trap(SIGCONT, handler);
     if (strcmp(mode, "batch") == 0) {
         sigset_t mask = {};
-        sigprocmask(SIG_BLOCK, nullptr, &mask);
+        if (sigprocmask(SIG_BLOCK, nullptr, &mask) == -1) {
+            err(1, "sigprocmask");
+        }
         if (sigismember(&mask, SIGUSR1) != 1) {
             return 1;
         }
